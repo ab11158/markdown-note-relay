@@ -1,9 +1,9 @@
 {
   "id": "markdown-note-relay",
   "name": "Markdown Note Relay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.5.0",
-  "description": "Transfer changes to a designated Markdown note between vaults using ordinary Markdown files.",
+  "description": "Transfer changes to a designated Markdown note between vaults using a ZIP containing the note.",
   "author": "Vault Relay",
   "authorUrl": "https://github.com/ab11158",
   "isDesktopOnly": false
