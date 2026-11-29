@@ -1,5 +1,13 @@
 # Markdown Note Relay
 
+Current experiment: **0.7.0 — original sync inventory/ID reader**. The user reported no red Error in the formal reports through 0.6.0. This release awaits its own formal scan.
+
+New exports contain the original `vaultrelay.vault-inventory.v1` schema from Vault Relay Mix 8.7.5. On import, the unchanged original `createVaultComparison` parsing/validation/fingerprint code reads the group ID, device ID, file records and inventory fingerprint. It uses the actual original group/path/SHA-256 helpers. The source excerpts and provenance are in [src/original-sync-reader.js](src/original-sync-reader.js) and [ORIGINAL-SYNC-SOURCE.json](ORIGINAL-SYNC-SOURCE.json). This replaces a simplified test of the idea with execution of an identifiable original parsing unit.
+
+The new fixture contains the existing synthetic IDs/names, `schema: 1`, `vaultName`, a fixed `createdAt: "1980-01-01T00:00:00.000Z"`, `fileCount`, `totalBytes`, `files`, `errors` and `contentFingerprint`. Each file record contains path, byte size, SHA-256 and null `mtimeMs`, `versionId` and `knownOp`. The fingerprint is SHA-256 of the JSON list of `[path, size, sha256]` tuples. A fixed fixture date preserves repeat-export behavior; it is not evidence of freshness. After the original parser, the existing experiment checks the one-note path, actual bytes and digest, validates short names and saves the same whitelisted test record. Earlier minimal inventories and note-only ZIPs are still accepted.
+
+This step does not include the full envelope verifier `VR606.inspectInventory`, signed public device cards, `VRSharedInfo.parsePublic`, registration, trust, group switching or directory-setting updates. IDs remain inert test metadata, and local identity/settings are preserved. The production Vault Relay Mix repository is not modified. A passing scan of this unit would not clear those later operations or establish the exact cause of the production report.
+
 Move the latest text of one designated note between vaults, using a ZIP containing that Markdown note. This is suitable for a handoff note that you update on one device and then read or continue editing on another.
 
 1. In the source vault, create `Vault Relay MD 实验.md` at the root.
@@ -17,8 +25,8 @@ Version 0.6.0 adds four identity metadata fields to new exports: `groupId: "vg-0
 
 Identity fields are inert metadata in this experiment: they do not change the receiving device's own ID, group binding, permissions or trust. They are not used as file paths. Existing local identity/settings values are preserved. This step tests carrying, reading and saving IDs/names, not authentication or group registration.
 
-If settings persistence fails after the note was processed, the error explicitly reports that partial outcome. The processed note remains; retrying the import can save its record without rewriting identical text. Rejected packages do not update settings. This step does not register devices or groups, synchronize their permissions, scan directories, or introduce review UI. This minimal schema does not implement the full Vault Relay Mix sync inventory. SHA-256 verifies consistency with the inventory, not the identity or trustworthiness of the sender.
+If settings persistence fails after the note was processed, the error explicitly reports that partial outcome. The processed note remains; retrying the import can save its record without rewriting identical text. Rejected packages do not update settings. This step does not register devices or groups, synchronize their permissions, scan directories, or introduce review UI. This experiment does not implement the full Vault Relay Mix signed-envelope and shared-settings pipeline. SHA-256 verifies consistency with the inventory, not the identity or trustworthiness of the sender.
 
-Build with `node scripts/build.cjs`; test with `node tests/run.cjs`. The bundled JSZip 3.10.1 dependency is the same modified build used by Vault Relay Mix 8.7.5. Its script-element scheduler fallbacks were removed, with timer fallbacks retained. Third-party notices are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+Build with `node scripts/build.cjs`; test with `node tests/run.cjs`. Tests check the recorded source-excerpt digests. Before releasing, also run `node scripts/check-original.cjs <path-to-recorded-8.7.5-main.js>` to compare every extracted line against the original source. The bundled JSZip 3.10.1 dependency is the same modified build used by Vault Relay Mix 8.7.5. Its script-element scheduler fallbacks were removed, with timer fallbacks retained. Third-party notices are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 See [LICENSE](LICENSE) for the terms of use.

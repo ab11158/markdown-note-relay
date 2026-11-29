@@ -87,11 +87,19 @@ async function readNoteArchive(raw) {
   let destination = entry.name;
   let record;
   let basic = {};
+  let expectedSize;
   if (sync) {
-    const inventory = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(await readBounded(sync, MAX_SYNC, '同步清单')));
+    const rawInventory = await readBounded(sync, MAX_SYNC, '同步清单');
+    let inventory = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(rawInventory));
+    if (inventory?.format === 'vaultrelay.vault-inventory.v1') {
+      // Execute the unchanged production parser; no identity or trust is granted.
+      inventory = await OriginalSyncReader.parse(rawInventory);
+      expectedSize = inventory.files[0]?.size;
+    } else if (inventory?.format !== 'markdown-note-relay-sync' || inventory.version !== 1) {
+      throw new Error('同步清单格式或笔记路径不匹配。');
+    }
     record = inventory?.files?.[0];
-    if (inventory?.format !== 'markdown-note-relay-sync' || inventory.version !== 1 ||
-        !Array.isArray(inventory.files) || inventory.files.length !== 1 ||
+    if (!Array.isArray(inventory.files) || inventory.files.length !== 1 ||
         record?.path !== entry.name || typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) {
       throw new Error('同步清单格式或笔记路径不匹配。');
     }
@@ -99,6 +107,7 @@ async function readNoteArchive(raw) {
     destination = record.path;
   }
   const bytes = await readBounded(entry, MAX_NOTE, '笔记正文');
+  if (expectedSize !== undefined && bytes.byteLength !== expectedSize) throw new Error('同步清单与笔记正文大小不匹配。');
   if (record && await sha256(bytes) !== record.sha256) throw new Error('同步清单与笔记正文校验值不匹配。');
   return {
     path: destination,
@@ -164,7 +173,13 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
     if (bytes.byteLength > MAX_NOTE) throw new Error('笔记正文超过 2 MiB。');
     const zip = new Zip();
     zip.file(NOTE, bytes, { date: new Date(1980, 0, 1), createFolders: false });
-    const inventory = {format: 'markdown-note-relay-sync', version: 1, ...TEST_BASIC, files: [{path: NOTE, sha256: await sha256(bytes)}]};
+    const records = [{path: NOTE, size: bytes.byteLength, sha256: await sha256(bytes), mtimeMs: null, versionId: null, knownOp: null}];
+    const inventory = {
+      format: 'vaultrelay.vault-inventory.v1', schema: 1, ...TEST_BASIC,
+      createdAt: '1980-01-01T00:00:00.000Z', vaultName: 'Markdown Note Relay experiment',
+      fileCount: 1, totalBytes: bytes.byteLength,
+      contentFingerprint: await OriginalSyncReader.fingerprint(records), files: records, errors: [],
+    };
     zip.file(SYNC, JSON.stringify(inventory), { date: new Date(1980, 0, 1), createFolders: false });
     const raw = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 3 } });
     const existing = vault.getAbstractFileByPath(TRANSFER);

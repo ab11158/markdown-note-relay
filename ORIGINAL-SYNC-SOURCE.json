@@ -1,0 +1,40 @@
+{
+  "release": "8.7.5",
+  "commit": "012634fc94dd4224ee7fe73a8c03bf2653a5d52e",
+  "repository": "https://github.com/ab11158/vault-relay",
+  "file": "main.js",
+  "normalizedSourceSha256": "72e41774a3c011b74891b0b3fb37d59d54184209b9f2ad2a86547a41559cb699",
+  "normalization": "UTF-8 source with CRLF normalized to LF; excerpts otherwise unchanged",
+  "blocks": [
+    {
+      "id": "validGroup",
+      "startLine": 592,
+      "endLine": 594,
+      "sha256": "376a2430e0137938cf9f88a1c551809333717ba97274a28d73ca919e9a6da24d"
+    },
+    {
+      "id": "safeRel",
+      "startLine": 612,
+      "endLine": 619,
+      "sha256": "df6bbe4483daa7bdb5bb52174e937efdaad54f8888f7035d7bba2c768f07ab68"
+    },
+    {
+      "id": "hashHelpers",
+      "startLine": 623,
+      "endLine": 633,
+      "sha256": "5f468f8095a8fe3104a16d1ce0746b32f3241ffd22d8831b67c1d446034b2cdb"
+    },
+    {
+      "id": "inventoryValidation",
+      "startLine": 8022,
+      "endLine": 8074,
+      "sha256": "c792b73e4dad97f5d0d1c8d61070102afdb936a535d00143257c63671a82e953"
+    },
+    {
+      "id": "parse",
+      "startLine": 8117,
+      "endLine": 8126,
+      "sha256": "93c8ff9c23155254ee5c62384a49105360ec97113bf09519c4b35a491f4ec685"
+    }
+  ]
+}

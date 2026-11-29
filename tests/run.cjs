@@ -10,6 +10,7 @@ const root = path.resolve(__dirname, '..');
 const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
 execFileSync(process.execPath, ['scripts/build.cjs'], { cwd: root });
 assert.equal(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), main, 'build must reproduce committed main.js');
+execFileSync(process.execPath, ['scripts/check-original.cjs'], {cwd:root, stdio:'inherit'});
 
 const NOTE = 'Vault Relay MD 实验.md';
 const TRANSFER = 'Vault Relay MD 实验-传输.zip';
@@ -22,6 +23,15 @@ const BASIC = {
 };
 const limit = 2 * 1024 * 1024;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+function originalInventory(notePath, text, basic = BASIC) {
+  const files = [{path:notePath, size:Buffer.byteLength(text), sha256:digest(text), mtimeMs:null, versionId:null, knownOp:null}];
+  return {
+    format:'vaultrelay.vault-inventory.v1', schema:1, ...basic,
+    createdAt:'1980-01-01T00:00:00.000Z', vaultName:'Markdown Note Relay experiment',
+    fileCount:1, totalBytes:Buffer.byteLength(text),
+    contentFingerprint:digest(JSON.stringify(files.map(f => [f.path, f.size, f.sha256]))), files, errors:[],
+  };
+}
 
 async function verify(label, desktop) {
   const notices = [];
@@ -50,7 +60,7 @@ async function verify(label, desktop) {
     window: {open(url) { opened = url; }},
   };
   if (desktop) Object.assign(sandbox, {Buffer, setImmediate});
-  vm.runInNewContext(main + '\nmodule.exports.testZip = Zip;', sandbox, {filename: 'main.js'});
+  vm.runInNewContext(main + '\nmodule.exports.testZip = Zip; module.exports.testOriginalReader = OriginalSyncReader;', sandbox, {filename: 'main.js'});
   const Type = sandbox.module.exports;
   const Zip = Type.testZip;
   async function host(store = {value:null, saves:[]}, files = new Map()) {
@@ -91,7 +101,7 @@ async function verify(label, desktop) {
   const firstZip = await Zip.loadAsync(first);
   assert.deepEqual(Object.keys(firstZip.files), [NOTE, SYNC]);
   const firstInventory = JSON.parse(await firstZip.file(SYNC).async('string'));
-  assert.deepEqual(firstInventory, {format:'markdown-note-relay-sync', version:1, ...BASIC, files:[{path:NOTE, sha256:digest('第一版，由 A 创建\n')}]});
+  assert.deepEqual(firstInventory, originalInventory(NOTE, '第一版，由 A 创建\n'));
   await sender.plugin.exportArchive();
   assert.deepEqual(sender.writes, [['createBinary', TRANSFER]], 'unchanged export must not rewrite');
   const picked = (bytes, name = 'download.zip') => ({name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)});
@@ -278,6 +288,78 @@ async function verify(label, desktop) {
   assert.equal(identityStore.saves.length, 5);
   assert.deepEqual(identityReloaded.writes, []);
 
+  // 0.7.0 executes the actual 8.7.5 reader, including its ID/schema/fingerprint checks.
+  const originalReader = Type.testOriginalReader;
+  const encode = doc => new TextEncoder().encode(JSON.stringify(doc));
+  const originalDoc = originalInventory('原版清单.md', 'original reader content');
+  assert.deepEqual(JSON.parse(JSON.stringify(await originalReader.parse(encode(originalDoc), BASIC.groupId))), originalDoc);
+  await assert.rejects(originalReader.parse(encode(originalDoc), 'vg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), /GroupID/);
+  await assert.rejects(originalReader.parse(new Uint8Array([0xff, 0xff])), /大小/);
+  await assert.rejects(originalReader.parse(new Uint8Array(65).fill(0xff)), /UTF-8 JSON/);
+  await assert.rejects(originalReader.parse(new Uint8Array(8 * 1024 * 1024 + 1)), /8 MiB/);
+
+  const originalStore = {value:structuredClone(ownSettings), saves:[]};
+  const originalHost = await host(originalStore);
+  const originalZip = doc => make({'原版清单.md':'original reader content', [SYNC]:JSON.stringify(doc)});
+  await originalHost.plugin.importArchive(picked(await originalZip(originalDoc)));
+  const originalRecord = {path:'原版清单.md', sha256:digest('original reader content')};
+  assert.deepEqual(originalStore.value, {...ownSettings, lastImportedSync:{...originalRecord, ...BASIC}});
+  const changedOriginal = {...originalDoc, groupId:'vg-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', deviceId:'vr-ffffffffffffffff'};
+  await originalHost.plugin.importArchive(picked(await originalZip(changedOriginal)));
+  assert.equal(originalStore.saves.length, 2);
+  assert.deepEqual(originalHost.writes, [['create','原版清单.md']], 'original reader metadata-only update must not rewrite note');
+  originalHost.plugin.cleanup();
+  const originalReloaded = await host(originalStore, originalHost.files);
+  await originalReloaded.plugin.importArchive(picked(await originalZip(changedOriginal)));
+  assert.deepEqual(originalReloaded.writes, []);
+  assert.equal(originalStore.saves.length, 2);
+  assert.deepEqual(originalStore.value, {...ownSettings, lastImportedSync:{...originalRecord, ...BASIC, groupId:changedOriginal.groupId, deviceId:changedOriginal.deviceId}});
+  const beforeOriginalRejects = JSON.stringify(originalStore.value);
+  const badOriginals = [
+    {...originalDoc, groupId:'../other'}, {...originalDoc, groupId:null},
+    {...originalDoc, deviceId:'vr-short'}, {...originalDoc, deviceId:123},
+    {...originalDoc, schema:2}, {...originalDoc, createdAt:'not a date'},
+    {...originalDoc, vaultName:88}, {...originalDoc, vaultName:'x'.repeat(141)},
+    {...originalDoc, fileCount:2}, {...originalDoc, totalBytes:0},
+    {...originalDoc, contentFingerprint:'0'.repeat(64)},
+    {...originalDoc, errors:[{path:'../x',reason:'bad'}]},
+    {...originalDoc, files:[{...originalDoc.files[0],path:'.obsidian/plugins/x/main.js'}]},
+    {...originalDoc, files:[{...originalDoc.files[0],path:'VaultRelay-Transfer/inbox/note.md'}]},
+    {...originalDoc, files:[{...originalDoc.files[0],path:'constructor/note.md'}]},
+    {...originalDoc, files:[{...originalDoc.files[0],mtimeMs:-1}]},
+    {...originalDoc, files:[{...originalDoc.files[0],versionId:99}]},
+    {...originalDoc, files:[{...originalDoc.files[0],knownOp:'execute'}]},
+    {...originalDoc, files:[{...originalDoc.files[0],sha256:digest('other body')}]},
+    {...originalDoc, deviceShortName:'bad name'},
+  ];
+  const mismatchedPath = originalInventory('另一个路径.md','original reader content');
+  const mismatchedBody = originalInventory('原版清单.md','other content');
+  const mismatchedSize = structuredClone(originalDoc);
+  mismatchedSize.files[0].size++;
+  mismatchedSize.totalBytes++;
+  mismatchedSize.contentFingerprint = digest(JSON.stringify(mismatchedSize.files.map(f => [f.path,f.size,f.sha256])));
+  badOriginals.push(mismatchedPath, mismatchedBody, mismatchedSize);
+  for (const invalid of badOriginals) {
+    await assert.rejects(originalReloaded.plugin.importArchive(picked(await originalZip(invalid))));
+    assert.equal(originalReloaded.files.get('原版清单.md').value, 'original reader content');
+    assert.deepEqual(originalReloaded.writes, []);
+    assert.equal(JSON.stringify(originalStore.value), beforeOriginalRejects);
+    assert.equal(originalStore.saves.length, 2);
+  }
+  const recordsDoc = paths => {
+    const files = paths.map(notePath => ({...originalDoc.files[0], path:notePath}));
+    return {...originalDoc, files, fileCount:files.length, totalBytes:files.reduce((n,f)=>n+f.size,0),
+      contentFingerprint:digest(JSON.stringify(files.map(f=>[f.path,f.size,f.sha256])))};
+  };
+  for (const paths of [['a.md','A.md'],['z.md','a.md'],['é.md','e\u0301.md']]) {
+    await assert.rejects(originalReader.parse(encode(recordsDoc(paths))), /路径重复、大小写冲突或顺序异常/);
+  }
+  const ignoredFields = {...changedOriginal, settingsPath:'.obsidian/plugins/x/data.json',
+    settings:{groupId:'must not bind'}, deviceIdentity:{trusted:true}, sharedBasic:{managed:true}};
+  await originalReloaded.plugin.importArchive(picked(await originalZip(ignoredFields)));
+  assert.equal(JSON.stringify(originalStore.value), beforeOriginalRejects, 'extra original-schema fields must not grant trust or replace settings');
+  assert.equal(originalStore.saves.length, 2);
+
   const savedIdentity = JSON.stringify(identityStore.value);
   const invalidBasics = [
     {groupId:'../other'}, {groupId:123}, {groupId:'vg-short'},
@@ -321,7 +403,7 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
   receiver.plugin.cleanup();
   assert(receiver.picker.removed);
-  console.log(`PASS ${label}: identity metadata export/validation/save/reload, metadata-only updates, unchanged local identity, invalid metadata rejection and all previous ZIP/settings/path/picker checks`);
+  console.log(`PASS ${label}: original production sync parser, ID/schema/fingerprint checks, rejected imports preserving notes/settings, metadata persistence/reload and all previous ZIP/settings/path/picker checks`);
 }
 
 (async () => {
