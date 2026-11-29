@@ -101,11 +101,17 @@ async function readNoteArchive(raw) {
   }
   const bytes = await readBounded(entry, MAX_NOTE, '笔记正文');
   if (record && await sha256(bytes) !== record.sha256) throw new Error('同步清单与笔记正文校验值不匹配。');
-  return {path: destination, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)};
+  return {
+    path: destination,
+    text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes),
+    syncRecord: record ? {path: record.path, sha256: record.sha256} : null,
+  };
 }
 
 module.exports = class MarkdownTransferExperiment extends Plugin {
-  onload() {
+  async onload() {
+    const stored = await this.loadData();
+    this.data = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
     const picker = document.createElement('input');
     picker.type = 'file';
     picker.accept = '.zip';
@@ -179,8 +185,18 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
   async importArchive(file) {
     if (!/\.zip$/i.test(file.name)) throw new Error('请选择 ZIP 文件。');
     if (file.size > MAX_ARCHIVE) throw new Error('ZIP 文件超过 4 MiB。');
-    const {path, text} = await readNoteArchive(await file.arrayBuffer());
+    const {path, text, syncRecord} = await readNoteArchive(await file.arrayBuffer());
     const changed = await this.writeMarkdown(path, text);
+    if (syncRecord && (this.data.lastImportedSync?.path !== syncRecord.path ||
+        this.data.lastImportedSync?.sha256 !== syncRecord.sha256)) {
+      const next = {...this.data, lastImportedSync: syncRecord};
+      try {
+        await this.saveData(next);
+        this.data = next;
+      } catch (error) {
+        throw new Error(`笔记已处理，但同步测试记录未保存：${error.message}`);
+      }
+    }
     return changed ? `已导入 ${path}。` : '正文相同，已跳过。';
   }
 

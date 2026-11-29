@@ -47,10 +47,19 @@ async function verify(label, desktop) {
   vm.runInNewContext(main + '\nmodule.exports.testZip = Zip;', sandbox, {filename: 'main.js'});
   const Type = sandbox.module.exports;
   const Zip = Type.testZip;
-  function host() {
+  async function host(store = {value:null, saves:[]}, files = new Map()) {
     const plugin = new Type();
-    const files = new Map();
     const writes = [];
+    plugin.loadData = async () => {
+      store.loads = (store.loads || 0) + 1;
+      return structuredClone(store.value);
+    };
+    plugin.saveData = async data => {
+      if (store.failSave) throw Error('simulated settings write failure');
+      const saved = JSON.parse(JSON.stringify(data));
+      store.saves.push(saved);
+      store.value = saved;
+    };
     const put = (p, value, op) => { writes.push([op, p]); files.set(p, new TFile(p, value)); };
     plugin.app = {vault: {
       configDir: '.obsidian',
@@ -66,10 +75,10 @@ async function verify(label, desktop) {
       createBinary: async (p, raw) => put(p, new Uint8Array(raw).slice(), 'createBinary'),
       modifyBinary: async (f, raw) => { writes.push(['modifyBinary', f.path]); f.value = new Uint8Array(raw).slice(); },
     }};
-    plugin.onload();
-    return {plugin, files, writes, picker: pickers.at(-1)};
+    await plugin.onload();
+    return {plugin, files, writes, store, picker: pickers.at(-1)};
   }
-  const sender = host(), receiver = host();
+  const sender = await host(), receiver = await host();
   sender.files.set(NOTE, new TFile(NOTE, '第一版，由 A 创建\n'));
   await sender.plugin.exportArchive();
   const first = sender.files.get(TRANSFER).value.slice();
@@ -82,6 +91,7 @@ async function verify(label, desktop) {
   const picked = (bytes, name = 'download.zip') => ({name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)});
   await receiver.plugin.importArchive(picked(first));
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
+  assert.deepEqual(receiver.store.value, {lastImportedSync:{path:NOTE, sha256:digest('第一版，由 A 创建\n')}});
   sender.files.get(NOTE).value = '\uFEFF第二版，保留 BOM 与换行\r\n\r\n';
   await sender.plugin.exportArchive();
   const second = sender.files.get(TRANSFER).value.slice();
@@ -90,6 +100,10 @@ async function verify(label, desktop) {
   await receiver.plugin.importArchive(picked(second));
   assert.deepEqual(receiver.writes, [['create', NOTE], ['modify', NOTE]], 'same content must skip, changed content must overwrite same note');
   assert.deepEqual(sender.writes, [['createBinary', TRANSFER], ['modifyBinary', TRANSFER]]);
+  assert.equal(receiver.store.saves.length, 2, 'identical sync records must not be saved repeatedly');
+  assert.equal(receiver.store.value.lastImportedSync.sha256, digest(sender.files.get(NOTE).value));
+  assert.equal(sender.store.saves.length, 0, 'export must not change local settings');
+  const beforeSettings = JSON.stringify(receiver.store.value);
 
   async function make(entries, includeSync = true) {
     const archive = new Zip();
@@ -127,6 +141,8 @@ async function verify(label, desktop) {
   await assert.rejects(receiver.plugin.importArchive(picked(new Uint8Array([1,2,3]))));
   assert.equal(receiver.files.get(NOTE).value, before, 'failed imports must preserve current note');
   assert.equal(receiver.writes.length, 2);
+  assert.equal(JSON.stringify(receiver.store.value), beforeSettings);
+  assert.equal(receiver.store.saves.length, 2);
 
   const validInventory = {format:'markdown-note-relay-sync', version:1, files:[{path:NOTE, sha256:digest('test')} ]};
   const invalidInventories = [
@@ -147,12 +163,14 @@ async function verify(label, desktop) {
     await assert.rejects(receiver.plugin.importArchive(picked(await make({[NOTE]:'test', [SYNC]:inventory}))));
     assert.equal(receiver.files.get(NOTE).value, before, 'invalid inventories must preserve existing text');
     assert.equal(receiver.writes.length, 2, 'invalid inventories must not write notes or settings');
+    assert.equal(JSON.stringify(receiver.store.value), beforeSettings, 'invalid inventories must preserve saved settings');
+    assert.equal(receiver.store.saves.length, 2);
   }
   assert(!receiver.files.has(SYNC), 'received sync inventory must remain in memory');
   await assert.rejects(receiver.plugin.importArchive(picked(await make({[SYNC]:JSON.stringify(validInventory)}))));
 
   // 0.3.0's only new behavior: the ZIP member path chooses the note destination.
-  const dynamic = host();
+  const dynamic = await host();
   await dynamic.plugin.importArchive(picked(await make({'欢迎2.md': 'new path'})));
   await dynamic.plugin.importArchive(picked(await make({'欢迎2.md': 'updated path'})));
   await dynamic.plugin.importArchive(picked(await make({'欢迎2.md': 'updated path'})));
@@ -166,6 +184,8 @@ async function verify(label, desktop) {
   dynamic.files.set('同名文件夹.md', {path: '同名文件夹.md'});
   await assert.rejects(dynamic.plugin.importArchive(picked(await make({'同名文件夹.md': 'blocked'}))), /文件夹/);
   const writeCount = dynamic.writes.length;
+  const savedBeforeRejectedPaths = JSON.stringify(dynamic.store.value);
+  const saveCountBeforeRejectedPaths = dynamic.store.saves.length;
   dynamic.plugin.app.vault.configDir = 'Settings';
   dynamic.files.set('Settings', {path: 'Settings'});
   for (const target of ['Settings/README.md', 'settings/plugins/x/note.md', '.OBSIDIAN/README.md']) {
@@ -176,10 +196,46 @@ async function verify(label, desktop) {
   await assert.rejects(dynamic.plugin.writeMarkdown('欢迎2.md', 'must preserve'), /配置目录/);
   assert.equal(dynamic.files.get('欢迎2.md').value, 'updated path');
   assert.equal(dynamic.writes.length, writeCount, 'all rejected destinations must leave files unchanged');
-  const previousFormat = host();
+  assert.equal(JSON.stringify(dynamic.store.value), savedBeforeRejectedPaths);
+  assert.equal(dynamic.store.saves.length, saveCountBeforeRejectedPaths);
+  const previousFormat = await host();
   await previousFormat.plugin.importArchive(picked(await make({'原有单笔记.md':'0.3.0 regression'}, false)));
   assert.equal(previousFormat.files.get('原有单笔记.md').value, '0.3.0 regression');
   assert.deepEqual(previousFormat.writes, [['create', '原有单笔记.md']]);
+  assert.equal(previousFormat.store.saves.length, 0, 'a ZIP without sync must keep its previous behavior');
+
+  // 0.5.0: validated ZIP fields persist through the plugin settings API only.
+  const persistedStore = {value:{theme:'keep local', other:{enabled:true}}, saves:[]};
+  const settingsHost = await host(persistedStore);
+  const record = {path:'资料.md', sha256:digest('saved content')};
+  const settingsZip = await make({'资料.md':'saved content', [SYNC]:JSON.stringify({
+    format:'markdown-note-relay-sync', version:1,
+    files:[{...record, settingsPath:'.obsidian/plugins/other/data.json', arbitrary:'ignore'}],
+    settings:{theme:'must not replace', arbitrary:'ignore'},
+  })});
+  await settingsHost.plugin.importArchive(picked(settingsZip));
+  assert.deepEqual(persistedStore.value, {theme:'keep local', other:{enabled:true}, lastImportedSync:record});
+  assert.deepEqual(settingsHost.writes, [['create', '资料.md']], 'no settings paths are written through vault APIs');
+  settingsHost.plugin.cleanup();
+  const reloaded = await host(persistedStore, settingsHost.files);
+  assert.equal(persistedStore.loads, 2, 'plugin reload must read persisted data');
+  assert.equal(reloaded.plugin.data.lastImportedSync.path, record.path);
+  assert.equal(reloaded.plugin.data.lastImportedSync.sha256, record.sha256);
+  await reloaded.plugin.importArchive(picked(settingsZip));
+  assert.equal(persistedStore.saves.length, 1, 'same record after reload must skip another save');
+  assert.deepEqual(reloaded.writes, [], 'identical note after reload must not be rewritten');
+
+  const failureStore = {value:{keep:'unchanged'}, saves:[], failSave:true};
+  const failure = await host(failureStore);
+  await assert.rejects(failure.plugin.importArchive(picked(settingsZip)), /笔记已处理，但同步测试记录未保存/);
+  assert.equal(failure.files.get('资料.md').value, 'saved content', 'a settings failure must not undo a processed note');
+  assert.deepEqual(failureStore.value, {keep:'unchanged'});
+  assert.equal(failure.plugin.data.lastImportedSync, undefined, 'failed save must not publish an in-memory record');
+  failureStore.failSave = false;
+  await failure.plugin.importArchive(picked(settingsZip));
+  assert.deepEqual(failure.writes, [['create', '资料.md']], 'retry must not rewrite identical text');
+  assert.deepEqual(failureStore.value, {keep:'unchanged', lastImportedSync:record});
+  assert.equal(failureStore.saves.length, 1);
   sender.files.get(NOTE).value = '';
   await sender.plugin.exportArchive();
   await receiver.plugin.importArchive(picked(sender.files.get(TRANSFER).value));
@@ -197,7 +253,7 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
   receiver.plugin.cleanup();
   assert(receiver.picker.removed);
-  console.log(`PASS ${label}: sync inventory export/read/checksum, malformed inventory rejection, previous ZIP behavior, dynamic paths, config protection, size limits and picker`);
+  console.log(`PASS ${label}: sync settings save/load, reload, unrelated settings preservation, save failure/retry, rejected import integrity and all previous ZIP/path/picker checks`);
 }
 
 (async () => {
