@@ -50,10 +50,15 @@ async function verify(label, desktop) {
     const writes = [];
     const put = (p, value, op) => { writes.push([op, p]); files.set(p, new TFile(p, value)); };
     plugin.app = {vault: {
+      configDir: '.obsidian',
       getAbstractFileByPath: p => files.get(p),
       read: async f => { assert.equal(typeof f.value, 'string'); return f.value; },
       readBinary: async f => { assert(f.value instanceof Uint8Array); return f.value.slice().buffer; },
-      create: async (p, text) => put(p, text, 'create'),
+      create: async (p, text) => {
+        const parent = p.slice(0, p.lastIndexOf('/'));
+        if (p.includes('/') && !files.has(parent)) throw Error('Parent folder does not exist');
+        put(p, text, 'create');
+      },
       modify: async (f, text) => { writes.push(['modify', f.path]); f.value = text; },
       createBinary: async (p, raw) => put(p, new Uint8Array(raw).slice(), 'createBinary'),
       modifyBinary: async (f, raw) => { writes.push(['modifyBinary', f.path]); f.value = new Uint8Array(raw).slice(); },
@@ -91,7 +96,18 @@ async function verify(label, desktop) {
     {[NOTE]: 'unexpected extra', 'manifest.json': '{}'},
     {'.obsidian/plugins/markdown-note-relay/main.js': 'script'},
     {[`../${NOTE}`]: 'traversal'},
-    {'notes/Other.md': 'not the fixed note'},
+    {'Other.txt': 'not Markdown'},
+    {'../escape.md': 'traversal'},
+    {'/absolute.md': 'absolute'},
+    {'C:/absolute.md': 'drive'},
+    {'notes\\escape.md': 'backslash'},
+    {'notes//escape.md': 'empty component'},
+    {'notes/./escape.md': 'dot component'},
+    {'notes/../escape.md': 'traversal'},
+    {'notes/NUL.md': 'Windows reserved'},
+    {'notes /escape.md': 'Windows alias'},
+    {'notes/escape.md:stream.md': 'Windows stream'},
+    {'.obsidian/plugins/markdown-note-relay/README.md': 'plugin directory'},
     {[NOTE]: new Uint8Array([0xff, 0xff])},
     {[NOTE]: 'a'.repeat(limit + 1)},
   ]) await assert.rejects(receiver.plugin.importArchive(picked(await make(unsafe))));
@@ -100,6 +116,32 @@ async function verify(label, desktop) {
   await assert.rejects(receiver.plugin.importArchive(picked(new Uint8Array([1,2,3]))));
   assert.equal(receiver.files.get(NOTE).value, before, 'failed imports must preserve current note');
   assert.equal(receiver.writes.length, 2);
+
+  // 0.3.0's only new behavior: the ZIP member path chooses the note destination.
+  const dynamic = host();
+  await dynamic.plugin.importArchive(picked(await make({'欢迎2.md': 'new path'})));
+  await dynamic.plugin.importArchive(picked(await make({'欢迎2.md': 'updated path'})));
+  await dynamic.plugin.importArchive(picked(await make({'欢迎2.md': 'updated path'})));
+  assert.equal(dynamic.files.get('欢迎2.md').value, 'updated path');
+  assert.deepEqual(dynamic.writes, [['create', '欢迎2.md'], ['modify', '欢迎2.md']]);
+  assert(!dynamic.files.has(NOTE), 'archive path must actually select destination');
+  dynamic.files.set('课程', {path: '课程'});
+  await dynamic.plugin.importArchive(picked(await make({'课程/笔记.md': 'nested path'})));
+  assert.equal(dynamic.files.get('课程/笔记.md').value, 'nested path');
+  await assert.rejects(dynamic.plugin.importArchive(picked(await make({'不存在/笔记.md': 'missing parent'}))), /Parent folder/);
+  dynamic.files.set('同名文件夹.md', {path: '同名文件夹.md'});
+  await assert.rejects(dynamic.plugin.importArchive(picked(await make({'同名文件夹.md': 'blocked'}))), /文件夹/);
+  const writeCount = dynamic.writes.length;
+  dynamic.plugin.app.vault.configDir = 'Settings';
+  dynamic.files.set('Settings', {path: 'Settings'});
+  for (const target of ['Settings/README.md', 'settings/plugins/x/note.md', '.OBSIDIAN/README.md']) {
+    await assert.rejects(dynamic.plugin.importArchive(picked(await make({[target]: 'blocked'}))));
+  }
+  // Re-read the current configured directory on every write, including existing files.
+  dynamic.plugin.app.vault.configDir = '欢迎2.md';
+  await assert.rejects(dynamic.plugin.writeMarkdown('欢迎2.md', 'must preserve'), /配置目录/);
+  assert.equal(dynamic.files.get('欢迎2.md').value, 'updated path');
+  assert.equal(dynamic.writes.length, writeCount, 'all rejected destinations must leave files unchanged');
   sender.files.get(NOTE).value = '';
   await sender.plugin.exportArchive();
   await receiver.plugin.importArchive(picked(sender.files.get(TRANSFER).value));
@@ -117,7 +159,7 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
   receiver.plugin.cleanup();
   assert(receiver.picker.removed);
-  console.log(`PASS ${label}: ZIP export/import, create/update/same skip, fixed target, unsafe archives, size limits and picker`);
+  console.log(`PASS ${label}: ZIP export/import, fixed-note regression, archive-selected root/nested paths, config protection, unsafe archives, size limits and picker`);
 }
 
 (async () => {
