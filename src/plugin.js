@@ -6,6 +6,7 @@ const MAX_NOTE = 2 * 1024 * 1024;
 const MAX_ARCHIVE = 4 * 1024 * 1024;
 const SYNC = 'sync-inventory.json';
 const PACKAGE = 'vaultrelay-package.json';
+const CONTENT = 'content/notes.zip';
 const MAX_SYNC = 16 * 1024;
 const BASIC_FIELDS = ['groupId', 'deviceId', 'deviceShortName', 'groupShortName'];
 const TEST_BASIC = {
@@ -152,23 +153,58 @@ async function readSignedArchive(raw) {
   }
   const item = m.files[0];
   if (!item.path.startsWith('content/')) throw new Error('签名外层实验正文必须位于 content/。');
-  const path = item.path.slice('content/'.length);
-  assertMarkdownDestination(path, {});
-  const bytes = files.get(item.path);
-  if (!bytes || bytes.byteLength > MAX_NOTE || item.bytes !== bytes.byteLength ||
+  let path = item.path.slice('content/'.length);
+  let bytes = files.get(item.path);
+  if (!bytes || bytes.byteLength > (item.path === CONTENT ? MAX_ARCHIVE : MAX_NOTE) || item.bytes !== bytes.byteLength ||
       typeof item.sha256 !== 'string' || await sha256(bytes) !== item.sha256) {
     throw new Error('签名外层实验正文大小或校验值不匹配。');
   }
   const inventory = await OriginalEnvelope.inspectInventory(m, files);
   if (!inventory?.identity) throw new Error('签名外层实验必须提供可验证的设备签名。');
+  const originalContent = item.path === CONTENT;
+  if (originalContent) {
+    const preflight = await Zip.loadAsync(bytes, {createFolders: false});
+    const entries = Object.values(preflight.files);
+    if (entries.length > 3) throw new Error('正文 ZIP 实验只接受一篇笔记及正文清单。');
+    for (const entry of entries) {
+      if (entry.unsafeOriginalName && entry.unsafeOriginalName !== entry.name) throw new Error('正文 ZIP 路径不安全。');
+      if (!entry.dir) await readBounded(entry, entry.name === 'vaultrelay-content.json' ? MAX_SYNC : MAX_NOTE, '正文 ZIP 条目');
+    }
+    const pack = await OriginalContent.read(bytes, m.groupId);
+    const inner = pack.manifest, entry = inner.entries[0];
+    if (inner.originDeviceId !== m.nativeSenderDeviceId || inner.entries.length !== 1 || entry.op !== 'upsert') {
+      throw new Error('正文 ZIP 实验只接受同一发送设备的一篇普通笔记。');
+    }
+    path = entry.path;
+    bytes = await pack.zip.file(entry.payload).async('uint8array');
+    if (bytes.byteLength > MAX_NOTE) throw new Error('笔记正文超过 2 MiB。');
+  }
+  assertMarkdownDestination(path, {});
   const doc = inventory.doc, record = doc.files[0];
-  if (doc.files.length !== 1 || record.path !== path || record.size !== bytes.byteLength || record.sha256 !== item.sha256) {
+  if (doc.files.length !== 1 || record.path !== path || record.size !== bytes.byteLength || record.sha256 !== await sha256(bytes)) {
     throw new Error('签名同步清单与 Markdown 正文不匹配。');
   }
   const basic = readBasicInfo(doc);
   return {path, text: new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes),
     syncRecord: {path, sha256: record.sha256, ...basic},
-    sharedRecord: inventory.shared, sharedIdentity: inventory.identity};
+    sharedRecord: inventory.shared, sharedIdentity: inventory.identity,
+    originalContent, contentBytes: originalContent ? bytes : null};
+}
+
+async function contentArchive(bytes, local) {
+  const packId = await sha256(bytes);
+  const manifest = {
+    format: 'vaultrelay.content.v2', vaultGroupId: TEST_BASIC.groupId,
+    originDeviceId: local.deviceId, originName: TEST_SHARED_IDENTITY.name, originSeq: 1,
+    packId, createdAtUtc: '1980-01-01T00:00:00.000Z',
+    entries: [{path: NOTE, versionId: packId + ':0001', parentVersionId: null,
+      eventAtUtc: '1980-01-01T00:00:00.000Z', baseSha256: null,
+      op: 'upsert', size: bytes.byteLength, sha256: packId, payload: 'files/0001.bin'}],
+  };
+  const zip = new Zip(), options = {date: new Date(1980, 0, 1), createFolders: false};
+  zip.file('vaultrelay-content.json', JSON.stringify(manifest), options);
+  zip.file('files/0001.bin', bytes, options);
+  return zip.generateAsync({type: 'uint8array', compression: 'DEFLATE', compressionOptions: {level: 3}});
 }
 
 module.exports = class MarkdownTransferExperiment extends Plugin {
@@ -238,11 +274,14 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
       sharedBasic: {...TEST_SHARED_BASIC, deviceId: local.deviceId},
     };
     const inventoryBytes = new TextEncoder().encode(JSON.stringify(inventory));
+    // Preserve the already-tested empty-note path; the unchanged original reader rejects empty ZIP payloads.
+    const contentPath = bytes.byteLength ? CONTENT : 'content/' + NOTE;
+    const packedContent = bytes.byteLength ? await contentArchive(bytes, local) : bytes;
     const manifest = {
       format: 'vault-relay-transport-envelope', schema: 1, groupId: TEST_BASIC.groupId,
       bundleId: 'br-markdown-note-relay-experiment', createdAt: '1980-01-01T00:00:00.000Z',
       nativeSenderDeviceId: local.deviceId, transportDeviceId: local.deviceId,
-      files: [{path: 'content/' + NOTE, bytes: bytes.byteLength, sha256: records[0].sha256}],
+      files: [{path: contentPath, bytes: packedContent.byteLength, sha256: await sha256(packedContent)}],
       syncInventory: {path: SYNC, bytes: inventoryBytes.byteLength, sha256: await sha256(inventoryBytes), sequence: 1, previous: null},
     };
     const existing = vault.getAbstractFileByPath(TRANSFER);
@@ -255,8 +294,8 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
         if (JSON.stringify(body) === JSON.stringify(manifest) &&
             files.get(SYNC)?.every((value, i) => value === inventoryBytes[i]) &&
             files.get(SYNC)?.byteLength === inventoryBytes.byteLength &&
-            files.get('content/' + NOTE)?.byteLength === bytes.byteLength &&
-            files.get('content/' + NOTE)?.every((value, i) => value === bytes[i])) {
+            files.get(contentPath)?.byteLength === packedContent.byteLength &&
+            files.get(contentPath)?.every((value, i) => value === packedContent[i])) {
           await readSignedArchive(old);
           return '正文没有变化，沿用上次导出文件。';
         }
@@ -265,7 +304,7 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
     await OriginalEnvelope.signEnvelope({data: {v73Identity: local}}, manifest);
     const raw = OriginalEnvelope.zipEncode([
       {name: PACKAGE, data: new TextEncoder().encode(JSON.stringify(manifest))},
-      {name: 'content/' + NOTE, data: bytes}, {name: SYNC, data: inventoryBytes},
+      {name: contentPath, data: packedContent}, {name: SYNC, data: inventoryBytes},
     ]);
     if (raw.byteLength > MAX_ARCHIVE) throw new Error('ZIP 文件超过 4 MiB。');
     const buffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
@@ -297,8 +336,8 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
   async importArchive(file) {
     if (!/\.zip$/i.test(file.name)) throw new Error('请选择 ZIP 文件。');
     if (file.size > MAX_ARCHIVE) throw new Error('ZIP 文件超过 4 MiB。');
-    const {path, text, syncRecord, sharedRecord, sharedIdentity} = await readNoteArchive(await file.arrayBuffer());
-    const changed = await this.writeMarkdown(path, text);
+    const {path, text, syncRecord, sharedRecord, sharedIdentity, originalContent, contentBytes} = await readNoteArchive(await file.arrayBuffer());
+    const changed = originalContent ? await this.writeOriginalMarkdown(path, contentBytes) : await this.writeMarkdown(path, text);
     if (syncRecord && ['path', 'sha256', ...BASIC_FIELDS].some(field =>
         this.data.lastImportedSync?.[field] !== syncRecord[field])) {
       const next = {...this.data, lastImportedSync: syncRecord};
@@ -337,6 +376,21 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
     } catch (error) {
       throw new Error(`笔记已处理，但公共资料实验记录未保存：${error.message}`);
     }
+  }
+
+  async writeOriginalMarkdown(path, bytes) {
+    const vault = this.app.vault;
+    assertMarkdownDestination(path, vault);
+    const parent = path.split('/').slice(0, -1).join('/');
+    if (parent && !vault.getAbstractFileByPath(parent)) throw new Error('Parent folder does not exist');
+    const existing = vault.getAbstractFileByPath(path);
+    if (existing && !(existing instanceof TFile)) throw new Error(`${path} 已被文件夹占用。`);
+    if (existing && await sha256(new Uint8Array(await vault.readBinary(existing))) === await sha256(bytes)) return false;
+    const written = existing ? await OriginalContent.modify(vault, existing, bytes) : await OriginalContent.create(vault, path, bytes);
+    if (await sha256(new Uint8Array(await vault.readBinary(written))) !== await sha256(bytes)) {
+      throw new Error('正文已处理，但写入后 SHA-256 校验失败。');
+    }
+    return true;
   }
 
   async writeMarkdown(path, text) {

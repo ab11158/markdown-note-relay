@@ -1,0 +1,13 @@
+# Markdown Note Relay 0.10.0
+
+This experiment adds the original inner content-ZIP reader and actual Obsidian note writer from Vault Relay Mix 8.7.5. The user reported no red Error in the formal scans through 0.9.0. The formal 0.10.0 scan remains pending.
+
+New nonempty exports use a signed outer ZIP containing vaultrelay-package.json, content/notes.zip and sync-inventory.json. The inner ZIP contains vaultrelay-content.json with the original vaultrelay.content.v2 schema and files/0001.bin with the full Markdown bytes. Fixture package construction is separate from the unchanged original content manifest validator, MobileEngine.checkedPack and VR761Vault create/modify/folders with their receiving-vault configuration guard. All 35 original excerpts have recorded locations/digests and are compared against the recorded production release.
+
+On import, outer identity/inventory/signature checks run first. The original inner reader checks the content schema and payload; the wrapper restricts it to one Markdown upsert consistent with the sender/group and inventory path/size/hash, then calls the actual original vault writer and verifies the written bytes. Identical content skips writing. Existing parent-directory requirements, picker, local-setting isolation and earlier experiment imports remain.
+
+The unchanged original reader was found to reject zero-byte ZIP payloads because JSZip does not expose the expected uncompressedSize field for them. The user explicitly chose to keep empty-note transfers on the working 0.9.0 signed direct-MD route. The original reader is preserved; regression checks cover both its limitation and successful empty-note round-trip/reuse.
+
+Scope remains an isolated one-note experiment. The mobile reader and shared Obsidian writer are executed on desktop/mobile simulations; the separate Windows readPack/Node filesystem implementation and the full version/history/backup engine are not included. No scanning, real group binding, trust, permissions, encryption, deletion, ACK publication or review UI is added. Production Vault Relay Mix is untouched.
+
+Validation covers reproducible build, syntax, original-source equality, nested-content export/import and actual reader/writer calls, signed-envelope and prior-version regressions, empty-note handling, BOM/CRLF, unsafe/mismatched/corrupt inner data, unsupported payloads, invalid UTF-8, private-key exclusion, limits, configuration changes during write checks, concurrent targets, write/index/post-write hash failures and settings preservation. Automated desktop/mobile simulations pass; physical devices and the formal release scan remain to be confirmed.

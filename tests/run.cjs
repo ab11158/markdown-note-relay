@@ -75,7 +75,7 @@ async function verify(label, desktop) {
     window: {open(url) { opened = url; }},
   };
   if (desktop) Object.assign(sandbox, {Buffer, setImmediate});
-  vm.runInNewContext(main + '\nmodule.exports.testZip = Zip; module.exports.testOriginalReader = OriginalSyncReader; module.exports.testOriginalShared = OriginalSharedInfo; module.exports.testOriginalEnvelope = OriginalEnvelope;', sandbox, {filename: 'main.js'});
+  vm.runInNewContext(main + '\nmodule.exports.testZip = Zip; module.exports.testOriginalReader = OriginalSyncReader; module.exports.testOriginalShared = OriginalSharedInfo; module.exports.testOriginalEnvelope = OriginalEnvelope; module.exports.testOriginalContent = OriginalContent;', sandbox, {filename: 'main.js'});
   const Type = sandbox.module.exports;
   const Zip = Type.testZip;
   async function host(store = {value:null, saves:[]}, files = new Map()) {
@@ -96,7 +96,7 @@ async function verify(label, desktop) {
       configDir: '.obsidian',
       getAbstractFileByPath: p => files.get(p),
       read: async f => { assert.equal(typeof f.value, 'string'); return f.value; },
-      readBinary: async f => { assert(f.value instanceof Uint8Array); return f.value.slice().buffer; },
+      readBinary: async f => (typeof f.value === 'string' ? new TextEncoder().encode(f.value) : f.value.slice()).buffer,
       create: async (p, text) => {
         const parent = p.slice(0, p.lastIndexOf('/'));
         if (p.includes('/') && !files.has(parent)) throw Error('Parent folder does not exist');
@@ -105,6 +105,11 @@ async function verify(label, desktop) {
       modify: async (f, text) => { writes.push(['modify', f.path]); f.value = text; },
       createBinary: async (p, raw) => put(p, new Uint8Array(raw).slice(), 'createBinary'),
       modifyBinary: async (f, raw) => { writes.push(['modifyBinary', f.path]); f.value = new Uint8Array(raw).slice(); },
+      adapter: {
+        exists: async p => files.has(p),
+        stat: async p => files.has(p) ? {type:files.get(p).children ? 'folder' : 'file'} : null,
+      },
+      createFolder: async p => { writes.push(['mkdir',p]);files.set(p,{path:p,children:[]}); },
     }};
     await plugin.onload();
     return {plugin, files, writes, store, picker: pickers.at(-1)};
@@ -114,7 +119,10 @@ async function verify(label, desktop) {
   await sender.plugin.exportArchive();
   const first = sender.files.get(TRANSFER).value.slice();
   const firstZip = await Zip.loadAsync(first);
-  assert.deepEqual(Object.keys(firstZip.files), ['vaultrelay-package.json', 'content/' + NOTE, SYNC]);
+  assert.deepEqual(Object.keys(firstZip.files), ['vaultrelay-package.json', 'content/notes.zip', SYNC]);
+  const firstInner = await Type.testOriginalContent.read(await firstZip.file('content/notes.zip').async('uint8array'), BASIC.groupId);
+  assert.equal(firstInner.manifest.entries[0].path, NOTE);
+  assert.equal(await firstInner.zip.file('files/0001.bin').async('string'), '第一版，由 A 创建\n');
   const signedIdentity = sender.store.value.signedIdentityExperiment;
   assert.match(signedIdentity.deviceId, /^vr-k[a-f0-9]{63}$/);
   const signedBasic = {...BASIC, deviceId:signedIdentity.deviceId};
@@ -411,10 +419,29 @@ async function verify(label, desktop) {
   assert.deepEqual(identityReloaded.writes, []);
   await require('./shared-info.cjs')({Type, host, make, picked, originalInventory, BASIC, ownSettings,
     SHARED_FIXTURE, SHARED_BASIC, SHARED_STATE, RECEIVER_ID});
+  // Keep the 0.9.0 direct-MD signed archive as an independent regression fixture.
+  const firstDirectManifest = JSON.parse(await firstZip.file('vaultrelay-package.json').async('string'));
+  delete firstDirectManifest.deviceSignature;
+  const firstDirectBody = new TextEncoder().encode('第一版，由 A 创建\n');
+  firstDirectManifest.files = [{path:'content/'+NOTE,bytes:firstDirectBody.byteLength,sha256:digest(firstDirectBody)}];
+  await Type.testOriginalEnvelope.signEnvelope({data:{v73Identity:signedIdentity}},firstDirectManifest);
+  const firstDirect = Type.testOriginalEnvelope.zipEncode([
+    {name:'vaultrelay-package.json',data:encode(firstDirectManifest)},
+    {name:'content/'+NOTE,data:firstDirectBody},
+    {name:SYNC,data:await firstZip.file(SYNC).async('uint8array')},
+  ]);
   await require('./signed-envelope.cjs')({Type, host, make, picked, NOTE, TRANSFER, SYNC, BASIC,
-    originalInventory, ownSettings, sender, first, signedIdentity});
+    originalInventory, ownSettings, sender, first:firstDirect, signedIdentity});
+  await require('./content-import.cjs')({Type, host, picked, NOTE, TRANSFER, SYNC, BASIC,
+    originalInventory, ownSettings, first, signedIdentity});
   sender.files.get(NOTE).value = '';
   await sender.plugin.exportArchive();
+  const emptySigned = Type.testOriginalEnvelope.acceptedManifest(sender.files.get(TRANSFER).value,BASIC.groupId);
+  assert.equal(emptySigned.m.files[0].path,'content/'+NOTE,'empty notes retain the approved 0.9.0 route');
+  assert.equal(emptySigned.files.get('content/'+NOTE).byteLength,0);
+  const beforeEmptyRepeat=sender.writes.length;
+  await sender.plugin.exportArchive();
+  assert.equal(sender.writes.length,beforeEmptyRepeat,'identical empty exports must still skip rewriting');
   await receiver.plugin.importArchive(picked(sender.files.get(TRANSFER).value));
   assert.equal(receiver.files.get(NOTE).value, '', 'empty notes must round trip');
   sender.files.get(NOTE).value = 'x'.repeat(limit + 1);
@@ -430,7 +457,7 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
   receiver.plugin.cleanup();
   assert(receiver.picker.removed);
-  console.log(`PASS ${label}: original outer ZIP/envelope/inventory/signature verification, tamper rejection and identity persistence; original shared/inventory units and all earlier regressions`);
+  console.log(`PASS ${label}: original nested content ZIP parser and actual vault writer, signed-envelope and all earlier regressions`);
 }
 
 (async () => {
