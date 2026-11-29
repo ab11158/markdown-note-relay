@@ -22,6 +22,21 @@ const BASIC = {
   groupShortName:'Grp1',
 };
 const limit = 2 * 1024 * 1024;
+const SHARED_FIXTURE = 'markdown-note-relay-fixed-identity-v1';
+const SHARED_BASIC = {...BASIC, groupName:'公共资料实验群组',
+  downloadPath:'/_pcs_.workspace/MarkdownNoteRelay/Test',
+  uploadDirectory:{space:'main', path:'/MarkdownNoteRelay/Transfer'}, managed:true};
+const RECEIVER_ID = 'vr-1111111111111111';
+const SHARED_STATE = {
+  groupId:BASIC.groupId, deviceId:RECEIVER_ID,
+  v71Devices:{[JSON.stringify([BASIC.groupId,RECEIVER_ID])]:[
+    {id:BASIC.deviceId, publicId:'markdown-note-relay-fixed-public-id', name:'固定测试发送设备', nameSource:'automatic'},
+  ]},
+  vr713GroupOwner:BASIC.deviceId,
+  downloadDirectoryTarget:{groupId:BASIC.groupId,space:'synchronization',path:SHARED_BASIC.downloadPath},
+  groupName:SHARED_BASIC.groupName, groupShortName:BASIC.groupShortName,
+  cloudDirectoryTarget:{groupId:BASIC.groupId,...SHARED_BASIC.uploadDirectory,fromPackage:true},
+};
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 function originalInventory(notePath, text, basic = BASIC) {
   const files = [{path:notePath, size:Buffer.byteLength(text), sha256:digest(text), mtimeMs:null, versionId:null, knownOp:null}];
@@ -45,7 +60,7 @@ async function verify(label, desktop) {
     registerDomEvent(target, event, fn) { target[event] = fn; }
   }
   const sandbox = {
-    module: {exports: {}}, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, crypto: webcrypto,
+    module: {exports: {}}, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, crypto: webcrypto, URL, URLSearchParams,
     setTimeout, clearTimeout, console,
     require(id) { assert.equal(id, 'obsidian'); return {Plugin, TFile, Notice: class { constructor(t) { notices.push(t); } }}; },
     document: {
@@ -60,7 +75,7 @@ async function verify(label, desktop) {
     window: {open(url) { opened = url; }},
   };
   if (desktop) Object.assign(sandbox, {Buffer, setImmediate});
-  vm.runInNewContext(main + '\nmodule.exports.testZip = Zip; module.exports.testOriginalReader = OriginalSyncReader;', sandbox, {filename: 'main.js'});
+  vm.runInNewContext(main + '\nmodule.exports.testZip = Zip; module.exports.testOriginalReader = OriginalSyncReader; module.exports.testOriginalShared = OriginalSharedInfo;', sandbox, {filename: 'main.js'});
   const Type = sandbox.module.exports;
   const Zip = Type.testZip;
   async function host(store = {value:null, saves:[]}, files = new Map()) {
@@ -101,13 +116,13 @@ async function verify(label, desktop) {
   const firstZip = await Zip.loadAsync(first);
   assert.deepEqual(Object.keys(firstZip.files), [NOTE, SYNC]);
   const firstInventory = JSON.parse(await firstZip.file(SYNC).async('string'));
-  assert.deepEqual(firstInventory, originalInventory(NOTE, '第一版，由 A 创建\n'));
+  assert.deepEqual(firstInventory, {...originalInventory(NOTE, '第一版，由 A 创建\n'), sharedInfoExperiment:SHARED_FIXTURE, sharedBasic:SHARED_BASIC});
   await sender.plugin.exportArchive();
   assert.deepEqual(sender.writes, [['createBinary', TRANSFER]], 'unchanged export must not rewrite');
   const picked = (bytes, name = 'download.zip') => ({name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)});
   await receiver.plugin.importArchive(picked(first));
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
-  assert.deepEqual(receiver.store.value, {lastImportedSync:{path:NOTE, sha256:digest('第一版，由 A 创建\n'), ...BASIC}});
+  assert.deepEqual(receiver.store.value, {lastImportedSync:{path:NOTE, sha256:digest('第一版，由 A 创建\n'), ...BASIC}, sharedInfoExperiment:SHARED_STATE});
   sender.files.get(NOTE).value = '\uFEFF第二版，保留 BOM 与换行\r\n\r\n';
   await sender.plugin.exportArchive();
   const second = sender.files.get(TRANSFER).value.slice();
@@ -116,7 +131,7 @@ async function verify(label, desktop) {
   await receiver.plugin.importArchive(picked(second));
   assert.deepEqual(receiver.writes, [['create', NOTE], ['modify', NOTE]], 'same content must skip, changed content must overwrite same note');
   assert.deepEqual(sender.writes, [['createBinary', TRANSFER], ['modifyBinary', TRANSFER]]);
-  assert.equal(receiver.store.saves.length, 2, 'identical sync records must not be saved repeatedly');
+  assert.equal(receiver.store.saves.length, 3, 'shared experiment saves once, then unchanged records must skip saving');
   assert.equal(receiver.store.value.lastImportedSync.sha256, digest(sender.files.get(NOTE).value));
   assert.equal(sender.store.saves.length, 0, 'export must not change local settings');
   const beforeSettings = JSON.stringify(receiver.store.value);
@@ -158,7 +173,7 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, before, 'failed imports must preserve current note');
   assert.equal(receiver.writes.length, 2);
   assert.equal(JSON.stringify(receiver.store.value), beforeSettings);
-  assert.equal(receiver.store.saves.length, 2);
+  assert.equal(receiver.store.saves.length, 3);
 
   const validInventory = {format:'markdown-note-relay-sync', version:1, files:[{path:NOTE, sha256:digest('test')} ]};
   const invalidInventories = [
@@ -180,7 +195,7 @@ async function verify(label, desktop) {
     assert.equal(receiver.files.get(NOTE).value, before, 'invalid inventories must preserve existing text');
     assert.equal(receiver.writes.length, 2, 'invalid inventories must not write notes or settings');
     assert.equal(JSON.stringify(receiver.store.value), beforeSettings, 'invalid inventories must preserve saved settings');
-    assert.equal(receiver.store.saves.length, 2);
+    assert.equal(receiver.store.saves.length, 3);
   }
   assert(!receiver.files.has(SYNC), 'received sync inventory must remain in memory');
   await assert.rejects(receiver.plugin.importArchive(picked(await make({[SYNC]:JSON.stringify(validInventory)}))));
@@ -386,6 +401,8 @@ async function verify(label, desktop) {
     assert.equal(identityStore.saves.length, 5);
   }
   assert.deepEqual(identityReloaded.writes, []);
+  await require('./shared-info.cjs')({Type, host, make, picked, originalInventory, BASIC, ownSettings,
+    SHARED_FIXTURE, SHARED_BASIC, SHARED_STATE, RECEIVER_ID});
   sender.files.get(NOTE).value = '';
   await sender.plugin.exportArchive();
   await receiver.plugin.importArchive(picked(sender.files.get(TRANSFER).value));
@@ -403,7 +420,7 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
   receiver.plugin.cleanup();
   assert(receiver.picker.removed);
-  console.log(`PASS ${label}: original production sync parser, ID/schema/fingerprint checks, rejected imports preserving notes/settings, metadata persistence/reload and all previous ZIP/settings/path/picker checks`);
+  console.log(`PASS ${label}: original public-info parsing/registration/updates and isolated persistence, original inventory reader and all previous ZIP/settings/path/picker checks`);
 }
 
 (async () => {

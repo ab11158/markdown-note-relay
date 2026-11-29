@@ -35,6 +35,76 @@
       "startLine": 8117,
       "endLine": 8126,
       "sha256": "93c8ff9c23155254ee5c62384a49105360ec97113bf09519c4b35a491f4ec685"
+    },
+    {
+      "id": "normalizeCloudPath",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 218,
+      "endLine": 224,
+      "sha256": "084ce5acf8bb218b396521b1c53a1c07c0ad16b818bd23f40bddcda76cbe1bed"
+    },
+    {
+      "id": "directoryTarget",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 229,
+      "endLine": 257,
+      "sha256": "a3591b22685d1280403d6d6f1ba0ed8b595ca0ef79ee3f6de7bf5e024fead4bc"
+    },
+    {
+      "id": "privacyKey",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 8258,
+      "endLine": 8258,
+      "sha256": "e604fd0fbc560e8d1bb613c9460082c22648cc8038a327e2bb8e391c35cc66bd"
+    },
+    {
+      "id": "sharedScope",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 16650,
+      "endLine": 16650,
+      "sha256": "eb4382f3767ed995b6b28d3d11796dac71d37928cd517496eb906d8a21aee812"
+    },
+    {
+      "id": "sharedQueues",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 16660,
+      "endLine": 16660,
+      "sha256": "d68ffa9e04480b7b20f0997a09f193f8279de4375fd7e62def4a3eb346b20201"
+    },
+    {
+      "id": "changeDevices",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 16661,
+      "endLine": 16673,
+      "sha256": "01f12006945b6ad9eba816be6c6596bee319e86243055d755cbbfdf564ce8492"
+    },
+    {
+      "id": "discover",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 16674,
+      "endLine": 16688,
+      "sha256": "7807a2029b09e70f6dbcb98169ef22bbae43850ac16573e808038087f513bff8"
+    },
+    {
+      "id": "downloadDirectories",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 16696,
+      "endLine": 16701,
+      "sha256": "b9e0de1ac9016f26b2fd95e1a5dea605e1139fa521859c771a2758fa123b8a37"
+    },
+    {
+      "id": "parsePublic",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 16716,
+      "endLine": 16734,
+      "sha256": "471abf1baeb7a0747cbcfe82c2574591e7ba348369227439cc415df06ea8869f"
+    },
+    {
+      "id": "updateGroup",
+      "extractedFile": "src/original-shared-info.js",
+      "startLine": 16735,
+      "endLine": 16755,
+      "sha256": "d4a14497b063af1fa36ccdb81f1003947d9083e4818b7619ad3a2e69a4000ae7"
     }
   ]
 }

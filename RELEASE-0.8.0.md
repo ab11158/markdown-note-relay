@@ -1,0 +1,15 @@
+# Markdown Note Relay 0.8.0
+
+This experiment adds the original public-info parsing and registration units from Vault Relay Mix 8.7.5 to the original inventory reader tested in 0.7.0. The user supplied a Recommendation-only scan excerpt for 0.7.0, reported no red Error and authorized the next step. The formal scan of 0.8.0 remains pending.
+
+The unchanged original excerpts are VRSharedInfo.parsePublic, changeDevices, discover, updateGroup, download-directory helpers and their scope/directory validation dependencies. ORIGINAL-SYNC-SOURCE.json records all 15 original source excerpts, locations and digests; the installed main.js includes and invokes the new units. The source checks compare each excerpt against the recorded production source.
+
+New test ZIPs explicitly mark the synthetic fixture and carry sharedBasic: fixed source group/device IDs and short names, a group name, synchronization-space download path and ordinary-space upload directory. The original functions normally receive a verified identity from an earlier layer. This isolated experiment supplies a documented fixed synthetic identity at that boundary; it does not run signatures, authenticate senders or assert that verification succeeded. Only the exact marker and fixed source IDs activate the step. Old packages without the marker retain their tested behavior.
+
+After the unchanged note processing and existing lastImportedSync persistence, the original public-info rules run against a separate fixed receiving context. Device discovery, eligible owner group/download updates and empty-upload-directory filling are saved only in the sharedInfoExperiment settings object. Actual local identity, groups, trust, permissions and cloud settings are preserved. Discovery does not grant trust. Directory values remain strings; no directory is scanned, opened or written through these values.
+
+Identical shared results skip saving. The later shared-state save is separate from the existing sync record save. If it fails, the note/sync results stay completed, previous shared state remains, and the message explains the partial outcome; retry can finish without rewriting identical notes. Mismatched shared records and invalid optional fields follow the original parser's ignore/sanitize behavior.
+
+The envelope verifier, signed public device cards, receipts, actual group joining/switching, permissions and the full shared-state transport pipeline remain outside this step. No new payload types, review UI, filesystem APIs or JSZip changes are introduced. Vault Relay Mix is untouched.
+
+Validation: deterministic build, syntax checks, unchanged original-source verification and built-bundle desktop/mobile simulations. Tests cover fixture export/import, parsing/optional-field sanitization, isolated registration and persistence/reload, manual names, directory ownership/fill-only rules, duplicate/metadata-only imports, invalid fixtures preserving notes/settings, original queue/rollback behavior, shared-save failure/retry and all earlier regressions. Physical devices and the formal community scan remain to be confirmed.
