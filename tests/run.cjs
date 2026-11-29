@@ -14,6 +14,12 @@ assert.equal(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), main, 'build m
 const NOTE = 'Vault Relay MD 实验.md';
 const TRANSFER = 'Vault Relay MD 实验-传输.zip';
 const SYNC = 'sync-inventory.json';
+const BASIC = {
+  groupId:'vg-0123456789abcdef0123456789abcdef',
+  deviceId:'vr-0123456789abcdef',
+  deviceShortName:'Win1',
+  groupShortName:'Grp1',
+};
 const limit = 2 * 1024 * 1024;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -85,13 +91,13 @@ async function verify(label, desktop) {
   const firstZip = await Zip.loadAsync(first);
   assert.deepEqual(Object.keys(firstZip.files), [NOTE, SYNC]);
   const firstInventory = JSON.parse(await firstZip.file(SYNC).async('string'));
-  assert.deepEqual(firstInventory, {format:'markdown-note-relay-sync', version:1, files:[{path:NOTE, sha256:digest('第一版，由 A 创建\n')}]});
+  assert.deepEqual(firstInventory, {format:'markdown-note-relay-sync', version:1, ...BASIC, files:[{path:NOTE, sha256:digest('第一版，由 A 创建\n')}]});
   await sender.plugin.exportArchive();
   assert.deepEqual(sender.writes, [['createBinary', TRANSFER]], 'unchanged export must not rewrite');
   const picked = (bytes, name = 'download.zip') => ({name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)});
   await receiver.plugin.importArchive(picked(first));
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
-  assert.deepEqual(receiver.store.value, {lastImportedSync:{path:NOTE, sha256:digest('第一版，由 A 创建\n')}});
+  assert.deepEqual(receiver.store.value, {lastImportedSync:{path:NOTE, sha256:digest('第一版，由 A 创建\n'), ...BASIC}});
   sender.files.get(NOTE).value = '\uFEFF第二版，保留 BOM 与换行\r\n\r\n';
   await sender.plugin.exportArchive();
   const second = sender.files.get(TRANSFER).value.slice();
@@ -111,7 +117,7 @@ async function verify(label, desktop) {
     const notes = Object.entries(entries).filter(([name]) => /\.md$/i.test(name));
     if (includeSync && notes.length === 1 && !Object.hasOwn(entries, SYNC)) {
       const [name, contents] = notes[0];
-      archive.file(SYNC, JSON.stringify({format:'markdown-note-relay-sync', version:1, files:[{path:name, sha256:digest(contents)}]}), {createFolders:false});
+      archive.file(SYNC, JSON.stringify({format:'markdown-note-relay-sync', version:1, ...BASIC, files:[{path:name, sha256:digest(contents)}]}), {createFolders:false});
     }
     return archive.generateAsync({type:'uint8array', compression:'DEFLATE'});
   }
@@ -236,6 +242,68 @@ async function verify(label, desktop) {
   assert.deepEqual(failure.writes, [['create', '资料.md']], 'retry must not rewrite identical text');
   assert.deepEqual(failureStore.value, {keep:'unchanged', lastImportedSync:record});
   assert.equal(failureStore.saves.length, 1);
+
+  // 0.6.0: IDs and short names are validated, saved and restored as inert metadata.
+  const ownSettings = {
+    groupId:'vg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', deviceId:'vr-bbbbbbbbbbbbbbbb',
+    deviceShortName:'Red1', groupShortName:'Loc1', keep:{enabled:true},
+  };
+  const identityStore = {value:structuredClone(ownSettings), saves:[]};
+  const identityHost = await host(identityStore);
+  const identityRecord = {path:'身份资料.md', sha256:digest('identity content')};
+  const identityInventory = {...BASIC, format:'markdown-note-relay-sync', version:1, files:[identityRecord]};
+  const identityZip = inventory => make({'身份资料.md':'identity content', [SYNC]:JSON.stringify(inventory)});
+  await identityHost.plugin.importArchive(picked(await identityZip(identityInventory)));
+  assert.deepEqual(identityStore.value, {...ownSettings, lastImportedSync:{...identityRecord, ...BASIC}});
+  let currentInventory = identityInventory;
+  let currentBasic = {...BASIC};
+  const metadataChanges = [
+    {deviceShortName:'Mob2'}, {groupShortName:'New2'},
+    {deviceId:'vr-cccccccccccccccc'}, {groupId:'vg-dddddddddddddddddddddddddddddddd'},
+  ];
+  for (const change of metadataChanges) {
+    currentBasic = {...currentBasic, ...change};
+    currentInventory = {...currentInventory, ...change};
+    await identityHost.plugin.importArchive(picked(await identityZip(currentInventory)));
+    assert.deepEqual(identityStore.value, {...ownSettings, lastImportedSync:{...identityRecord, ...currentBasic}});
+  }
+  assert.equal(identityStore.saves.length, 5, 'metadata-only changes must persist');
+  assert.deepEqual(identityHost.writes, [['create', '身份资料.md']], 'metadata-only changes must not rewrite the note');
+  await identityHost.plugin.importArchive(picked(await identityZip(currentInventory)));
+  assert.equal(identityStore.saves.length, 5, 'identical metadata must skip repeated save');
+  identityHost.plugin.cleanup();
+  const identityReloaded = await host(identityStore, identityHost.files);
+  assert.deepEqual(JSON.parse(JSON.stringify(identityReloaded.plugin.data)), identityStore.value);
+  await identityReloaded.plugin.importArchive(picked(await identityZip(currentInventory)));
+  assert.equal(identityStore.saves.length, 5);
+  assert.deepEqual(identityReloaded.writes, []);
+
+  const savedIdentity = JSON.stringify(identityStore.value);
+  const invalidBasics = [
+    {groupId:'../other'}, {groupId:123}, {groupId:'vg-short'},
+    {deviceId:'.obsidian/plugins/x'}, {deviceId:null}, {deviceId:'vr-short'},
+    {deviceShortName:'Win1\n'}, {deviceShortName:''}, {deviceShortName:[]},
+    {groupShortName:'../../x'}, {groupShortName:88},
+  ];
+  for (const field of Object.keys(BASIC)) {
+    const partial = {...BASIC}; delete partial[field];
+    invalidBasics.push(partial);
+  }
+  for (const bad of invalidBasics) {
+    const isPartial = Object.keys(bad).length === 3;
+    const invalid = {
+      format:'markdown-note-relay-sync', version:1,
+      ...(isPartial ? bad : {...BASIC, ...bad}),
+      files:[{path:'身份资料.md', sha256:digest('must not be written')}],
+    };
+    await assert.rejects(identityReloaded.plugin.importArchive(picked(await make({
+      '身份资料.md':'must not be written', [SYNC]:JSON.stringify(invalid),
+    }))), /测试设备、群组 ID 或简称格式无效/);
+    assert.equal(identityReloaded.files.get('身份资料.md').value, 'identity content');
+    assert.equal(JSON.stringify(identityStore.value), savedIdentity);
+    assert.equal(identityStore.saves.length, 5);
+  }
+  assert.deepEqual(identityReloaded.writes, []);
   sender.files.get(NOTE).value = '';
   await sender.plugin.exportArchive();
   await receiver.plugin.importArchive(picked(sender.files.get(TRANSFER).value));
@@ -253,7 +321,7 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
   receiver.plugin.cleanup();
   assert(receiver.picker.removed);
-  console.log(`PASS ${label}: sync settings save/load, reload, unrelated settings preservation, save failure/retry, rejected import integrity and all previous ZIP/path/picker checks`);
+  console.log(`PASS ${label}: identity metadata export/validation/save/reload, metadata-only updates, unchanged local identity, invalid metadata rejection and all previous ZIP/settings/path/picker checks`);
 }
 
 (async () => {

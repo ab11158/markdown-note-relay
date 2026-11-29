@@ -27,6 +27,24 @@ const MAX_NOTE = 2 * 1024 * 1024;
 const MAX_ARCHIVE = 4 * 1024 * 1024;
 const SYNC = 'sync-inventory.json';
 const MAX_SYNC = 16 * 1024;
+const BASIC_FIELDS = ['groupId', 'deviceId', 'deviceShortName', 'groupShortName'];
+const TEST_BASIC = {
+  groupId: 'vg-0123456789abcdef0123456789abcdef',
+  deviceId: 'vr-0123456789abcdef',
+  deviceShortName: 'Win1',
+  groupShortName: 'Grp1',
+};
+
+function readBasicInfo(inventory) {
+  if (!BASIC_FIELDS.some(field => Object.hasOwn(inventory, field))) return {};
+  if (typeof inventory.groupId !== 'string' || !/^vg-[a-z0-9]{16,40}$/.test(inventory.groupId) ||
+      typeof inventory.deviceId !== 'string' || !/^vr-[a-z0-9]{16,64}$/.test(inventory.deviceId) ||
+      typeof inventory.deviceShortName !== 'string' || !/^[A-Z][a-z]{1,2}[0-9]$/.test(inventory.deviceShortName) ||
+      typeof inventory.groupShortName !== 'string' || !/^[A-Z][a-z]{1,2}[0-9]$/.test(inventory.groupShortName)) {
+    throw new Error('同步清单中的测试设备、群组 ID 或简称格式无效。');
+  }
+  return Object.fromEntries(BASIC_FIELDS.map(field => [field, inventory[field]]));
+}
 
 async function sha256(bytes) {
   const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
@@ -89,6 +107,7 @@ async function readNoteArchive(raw) {
   assertMarkdownDestination(entry.name, {});
   let destination = entry.name;
   let record;
+  let basic = {};
   if (sync) {
     const inventory = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(await readBounded(sync, MAX_SYNC, '同步清单')));
     record = inventory?.files?.[0];
@@ -97,6 +116,7 @@ async function readNoteArchive(raw) {
         record?.path !== entry.name || typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) {
       throw new Error('同步清单格式或笔记路径不匹配。');
     }
+    basic = readBasicInfo(inventory);
     destination = record.path;
   }
   const bytes = await readBounded(entry, MAX_NOTE, '笔记正文');
@@ -104,7 +124,7 @@ async function readNoteArchive(raw) {
   return {
     path: destination,
     text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes),
-    syncRecord: record ? {path: record.path, sha256: record.sha256} : null,
+    syncRecord: record ? {path: record.path, sha256: record.sha256, ...basic} : null,
   };
 }
 
@@ -165,7 +185,7 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
     if (bytes.byteLength > MAX_NOTE) throw new Error('笔记正文超过 2 MiB。');
     const zip = new Zip();
     zip.file(NOTE, bytes, { date: new Date(1980, 0, 1), createFolders: false });
-    const inventory = {format: 'markdown-note-relay-sync', version: 1, files: [{path: NOTE, sha256: await sha256(bytes)}]};
+    const inventory = {format: 'markdown-note-relay-sync', version: 1, ...TEST_BASIC, files: [{path: NOTE, sha256: await sha256(bytes)}]};
     zip.file(SYNC, JSON.stringify(inventory), { date: new Date(1980, 0, 1), createFolders: false });
     const raw = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 3 } });
     const existing = vault.getAbstractFileByPath(TRANSFER);
@@ -187,8 +207,8 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
     if (file.size > MAX_ARCHIVE) throw new Error('ZIP 文件超过 4 MiB。');
     const {path, text, syncRecord} = await readNoteArchive(await file.arrayBuffer());
     const changed = await this.writeMarkdown(path, text);
-    if (syncRecord && (this.data.lastImportedSync?.path !== syncRecord.path ||
-        this.data.lastImportedSync?.sha256 !== syncRecord.sha256)) {
+    if (syncRecord && ['path', 'sha256', ...BASIC_FIELDS].some(field =>
+        this.data.lastImportedSync?.[field] !== syncRecord[field])) {
       const next = {...this.data, lastImportedSync: syncRecord};
       try {
         await this.saveData(next);
