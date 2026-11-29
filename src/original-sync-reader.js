@@ -101,6 +101,6 @@ return (() => {
     return doc;
   }
 // END ORIGINAL parse
-  return {parse, fingerprint};
+  return {parse, fingerprint, safeRel, asBytes, sha256};
 })();
 })();

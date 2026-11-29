@@ -105,6 +105,90 @@
       "startLine": 16735,
       "endLine": 16755,
       "sha256": "d4a14497b063af1fa36ccdb81f1003947d9083e4818b7619ad3a2e69a4000ae7"
+    },
+    {
+      "id": "outerNames",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 129,
+      "endLine": 137,
+      "sha256": "dabebcef8522a31090c4c380a4f7625cc1282d61cbc891fef0b44995fea20c6c"
+    },
+    {
+      "id": "zipLimits",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 571,
+      "endLine": 576,
+      "sha256": "179d21a989d28458b3a18deb8a24d999cd20b0eefcb774002f043d2895db3115"
+    },
+    {
+      "id": "safeEntry",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 620,
+      "endLine": 622,
+      "sha256": "99366f6ca6ee47c741cff8f7987652d952c2badc366e994e8f9947db5bf6e00c"
+    },
+    {
+      "id": "zipJoinAndCRC",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 634,
+      "endLine": 656,
+      "sha256": "223ecf650115a545b34b7dadfb997ee4e87c8de8282b700a5f445de785a61f17"
+    },
+    {
+      "id": "zipCodec",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 708,
+      "endLine": 797,
+      "sha256": "7acacb32f96d7ef6ffc5175b2e572383d3de7e7fff1144fa0888648252f9051f"
+    },
+    {
+      "id": "acceptedManifest",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 911,
+      "endLine": 934,
+      "sha256": "28938033e9a58f0579d00ccbfa51d03123aaea7c933467d37f85f4a768c0485f"
+    },
+    {
+      "id": "signatureAlgorithms",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 8480,
+      "endLine": 8482,
+      "sha256": "5e2e9f851677d3bca51fbde9dd322d1368aa6080f32b3a9aa5b95956f0b595e6"
+    },
+    {
+      "id": "base64AndSubtle",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 8486,
+      "endLine": 8497,
+      "sha256": "821d95a221c6437aee7e168f734ce1d0c5a61ce4842f94feab587a088799884c"
+    },
+    {
+      "id": "publicKeys",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 8507,
+      "endLine": 8517,
+      "sha256": "7e7fc3f8fac325722e91a7598c0631bb5799f35a0631f60920e9726de48a5522"
+    },
+    {
+      "id": "identityAndEnvelope",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 8525,
+      "endLine": 8570,
+      "sha256": "162f4c31fc354822b7085dd8f1339c8a8712cad8f649b2c3fe39e351a38ca4a2"
+    },
+    {
+      "id": "inventoryEnvelopeConstants",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 16765,
+      "endLine": 16769,
+      "sha256": "daff4d62643b361dd3d5422f43db64c2d76fc31ae60c83f81aa815faf75d12d3"
+    },
+    {
+      "id": "inspectInventory",
+      "extractedFile": "src/original-envelope.js",
+      "startLine": 16859,
+      "endLine": 16887,
+      "sha256": "58cec4176ff3386b6e88cb8cbf3da7d5c339bc174c31f3e3c87b5c892e20549c"
     }
   ]
 }

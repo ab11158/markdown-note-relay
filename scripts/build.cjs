@@ -8,8 +8,9 @@ const dependency = read('vendor/jszip.js');
 const source = read('src/plugin.js');
 const reader = read('src/original-sync-reader.js');
 const shared = read('src/original-shared-info.js');
+const envelope = read('src/original-envelope.js');
 const output = '// Markdown Note Relay: build with node scripts/build.cjs.\n' +
   'const Zip = (() => { const module = {exports: {}}; const exports = module.exports;\n' +
-  dependency + '\nreturn module.exports; })();\n\n' + reader + '\n' + shared + '\n' + source;
+  dependency + '\nreturn module.exports; })();\n\n' + reader + '\n' + shared + '\n' + envelope + '\n' + source;
 fs.writeFileSync(path.join(root, 'main.js'), output);
 console.log('Built main.js');

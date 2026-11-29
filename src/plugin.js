@@ -5,6 +5,7 @@ const TRANSFER = 'Vault Relay MD 实验-传输.zip';
 const MAX_NOTE = 2 * 1024 * 1024;
 const MAX_ARCHIVE = 4 * 1024 * 1024;
 const SYNC = 'sync-inventory.json';
+const PACKAGE = 'vaultrelay-package.json';
 const MAX_SYNC = 16 * 1024;
 const BASIC_FIELDS = ['groupId', 'deviceId', 'deviceShortName', 'groupShortName'];
 const TEST_BASIC = {
@@ -98,6 +99,7 @@ async function readBounded(entry, limit, label) {
 async function readNoteArchive(raw) {
   if (!raw.byteLength || raw.byteLength > MAX_ARCHIVE) throw new Error('ZIP 文件过大或为空。');
   const zip = await Zip.loadAsync(raw, { createFolders: false });
+  if (zip.file(PACKAGE)) return readSignedArchive(raw);
   const entries = Object.values(zip.files);
   const sync = zip.file(SYNC);
   const notes = entries.filter(entry => entry.name !== SYNC);
@@ -140,6 +142,33 @@ async function readNoteArchive(raw) {
     syncRecord: record ? {path: record.path, sha256: record.sha256, ...basic} : null,
     sharedRecord,
   };
+}
+
+async function readSignedArchive(raw) {
+  const {m, files} = OriginalEnvelope.acceptedManifest(raw, TEST_BASIC.groupId);
+  if (files.get(PACKAGE).byteLength > MAX_SYNC || !m.syncInventory ||
+      files.get(SYNC)?.byteLength > MAX_SYNC || m.files.length !== 1 || m.privateNotes) {
+    throw new Error('签名外层实验只接受一篇 Markdown 与同步清单。');
+  }
+  const item = m.files[0];
+  if (!item.path.startsWith('content/')) throw new Error('签名外层实验正文必须位于 content/。');
+  const path = item.path.slice('content/'.length);
+  assertMarkdownDestination(path, {});
+  const bytes = files.get(item.path);
+  if (!bytes || bytes.byteLength > MAX_NOTE || item.bytes !== bytes.byteLength ||
+      typeof item.sha256 !== 'string' || await sha256(bytes) !== item.sha256) {
+    throw new Error('签名外层实验正文大小或校验值不匹配。');
+  }
+  const inventory = await OriginalEnvelope.inspectInventory(m, files);
+  if (!inventory?.identity) throw new Error('签名外层实验必须提供可验证的设备签名。');
+  const doc = inventory.doc, record = doc.files[0];
+  if (doc.files.length !== 1 || record.path !== path || record.size !== bytes.byteLength || record.sha256 !== item.sha256) {
+    throw new Error('签名同步清单与 Markdown 正文不匹配。');
+  }
+  const basic = readBasicInfo(doc);
+  return {path, text: new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes),
+    syncRecord: {path, sha256: record.sha256, ...basic},
+    sharedRecord: inventory.shared, sharedIdentity: inventory.identity};
 }
 
 module.exports = class MarkdownTransferExperiment extends Plugin {
@@ -197,36 +226,78 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
     const text = await vault.read(note);
     const bytes = new TextEncoder().encode(text);
     if (bytes.byteLength > MAX_NOTE) throw new Error('笔记正文超过 2 MiB。');
-    const zip = new Zip();
-    zip.file(NOTE, bytes, { date: new Date(1980, 0, 1), createFolders: false });
+    const local = await this.signedExperimentIdentity();
+    const basic = {...TEST_BASIC, deviceId: local.deviceId};
     const records = [{path: NOTE, size: bytes.byteLength, sha256: await sha256(bytes), mtimeMs: null, versionId: null, knownOp: null}];
     const inventory = {
-      format: 'vaultrelay.vault-inventory.v1', schema: 1, ...TEST_BASIC,
+      format: 'vaultrelay.vault-inventory.v1', schema: 1, ...basic,
       createdAt: '1980-01-01T00:00:00.000Z', vaultName: 'Markdown Note Relay experiment',
       fileCount: 1, totalBytes: bytes.byteLength,
       contentFingerprint: await OriginalSyncReader.fingerprint(records), files: records, errors: [],
-      sharedInfoExperiment: SHARED_FIXTURE, sharedBasic: TEST_SHARED_BASIC,
+      deviceIdentity: {id: local.publicId, name: TEST_SHARED_IDENTITY.name},
+      sharedBasic: {...TEST_SHARED_BASIC, deviceId: local.deviceId},
     };
-    zip.file(SYNC, JSON.stringify(inventory), { date: new Date(1980, 0, 1), createFolders: false });
-    const raw = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 3 } });
+    const inventoryBytes = new TextEncoder().encode(JSON.stringify(inventory));
+    const manifest = {
+      format: 'vault-relay-transport-envelope', schema: 1, groupId: TEST_BASIC.groupId,
+      bundleId: 'br-markdown-note-relay-experiment', createdAt: '1980-01-01T00:00:00.000Z',
+      nativeSenderDeviceId: local.deviceId, transportDeviceId: local.deviceId,
+      files: [{path: 'content/' + NOTE, bytes: bytes.byteLength, sha256: records[0].sha256}],
+      syncInventory: {path: SYNC, bytes: inventoryBytes.byteLength, sha256: await sha256(inventoryBytes), sequence: 1, previous: null},
+    };
     const existing = vault.getAbstractFileByPath(TRANSFER);
     if (existing && !(existing instanceof TFile)) throw new Error(`${TRANSFER} 已被文件夹占用。`);
     if (existing) {
       const old = new Uint8Array(await vault.readBinary(existing));
-      if (old.length === raw.length && old.every((value, i) => value === raw[i])) {
-        return '正文没有变化，沿用上次导出文件。';
-      }
+      try {
+        const {m, files} = OriginalEnvelope.acceptedManifest(old, TEST_BASIC.groupId);
+        const {deviceSignature, ...body} = m;
+        if (JSON.stringify(body) === JSON.stringify(manifest) &&
+            files.get(SYNC)?.every((value, i) => value === inventoryBytes[i]) &&
+            files.get(SYNC)?.byteLength === inventoryBytes.byteLength &&
+            files.get('content/' + NOTE)?.byteLength === bytes.byteLength &&
+            files.get('content/' + NOTE)?.every((value, i) => value === bytes[i])) {
+          await readSignedArchive(old);
+          return '正文没有变化，沿用上次导出文件。';
+        }
+      } catch (_) { /* A previous experiment archive is replaced by a new valid export. */ }
     }
+    await OriginalEnvelope.signEnvelope({data: {v73Identity: local}}, manifest);
+    const raw = OriginalEnvelope.zipEncode([
+      {name: PACKAGE, data: new TextEncoder().encode(JSON.stringify(manifest))},
+      {name: 'content/' + NOTE, data: bytes}, {name: SYNC, data: inventoryBytes},
+    ]);
+    if (raw.byteLength > MAX_ARCHIVE) throw new Error('ZIP 文件超过 4 MiB。');
     const buffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
     if (existing) await vault.modifyBinary(existing, buffer);
     else await vault.createBinary(TRANSFER, buffer);
     return `已导出 ${TRANSFER}，可以上传。`;
   }
 
+  async signedExperimentIdentity() {
+    if (this.data.signedIdentityExperiment) {
+      const saved = this.data.signedIdentityExperiment;
+      const parsed = await OriginalEnvelope.readIdentity(saved.publicId, TEST_BASIC.groupId);
+      if (parsed.card.deviceId !== saved.deviceId) throw new Error('签名实验设备身份不一致。');
+      return saved;
+    }
+    if (!this._signedIdentityTask) {
+      this._signedIdentityTask = (async () => {
+        const local = await OriginalEnvelope.createIdentity();
+        const next = {...this.data, signedIdentityExperiment: local};
+        await this.saveData(next);
+        this.data = next;
+        return local;
+      })();
+    }
+    try { return await this._signedIdentityTask; }
+    finally { this._signedIdentityTask = null; }
+  }
+
   async importArchive(file) {
     if (!/\.zip$/i.test(file.name)) throw new Error('请选择 ZIP 文件。');
     if (file.size > MAX_ARCHIVE) throw new Error('ZIP 文件超过 4 MiB。');
-    const {path, text, syncRecord, sharedRecord} = await readNoteArchive(await file.arrayBuffer());
+    const {path, text, syncRecord, sharedRecord, sharedIdentity} = await readNoteArchive(await file.arrayBuffer());
     const changed = await this.writeMarkdown(path, text);
     if (syncRecord && ['path', 'sha256', ...BASIC_FIELDS].some(field =>
         this.data.lastImportedSync?.[field] !== syncRecord[field])) {
@@ -238,11 +309,11 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
         throw new Error(`笔记已处理，但同步测试记录未保存：${error.message}`);
       }
     }
-    if (sharedRecord) await this.recordSharedInfo(sharedRecord);
+    if (sharedRecord) await this.recordSharedInfo(sharedRecord, sharedIdentity);
     return changed ? `已导入 ${path}。` : '正文相同，已跳过。';
   }
 
-  async recordSharedInfo(record) {
+  async recordSharedInfo(record, identity = TEST_SHARED_IDENTITY) {
     const previous = this.data.sharedInfoExperiment;
     const data = previous ? JSON.parse(JSON.stringify(previous)) : {groupId: TEST_BASIC.groupId, deviceId: TEST_RECEIVER};
     if (data.groupId !== TEST_BASIC.groupId || data.deviceId !== TEST_RECEIVER) {
@@ -262,7 +333,7 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
       }
     };
     try {
-      await OriginalSharedInfo.discover(context, TEST_SHARED_IDENTITY, TEST_SHARED_IDENTITY.name, save);
+      await OriginalSharedInfo.discover(context, identity, identity.name, save);
     } catch (error) {
       throw new Error(`笔记已处理，但公共资料实验记录未保存：${error.message}`);
     }

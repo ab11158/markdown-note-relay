@@ -61,8 +61,8 @@ async function verify(label, desktop) {
   }
   const sandbox = {
     module: {exports: {}}, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, crypto: webcrypto, URL, URLSearchParams,
-    setTimeout, clearTimeout, console,
-    require(id) { assert.equal(id, 'obsidian'); return {Plugin, TFile, Notice: class { constructor(t) { notices.push(t); } }}; },
+    setTimeout, clearTimeout, console, btoa, atob,
+    require(id) { assert.equal(id, 'obsidian'); return {Plugin, TFile, Platform:{isDesktopApp:desktop}, Notice: class { constructor(t) { notices.push(t); } }}; },
     document: {
       createElement(tag) {
         assert.equal(tag, 'input', 'no script injection');
@@ -75,7 +75,7 @@ async function verify(label, desktop) {
     window: {open(url) { opened = url; }},
   };
   if (desktop) Object.assign(sandbox, {Buffer, setImmediate});
-  vm.runInNewContext(main + '\nmodule.exports.testZip = Zip; module.exports.testOriginalReader = OriginalSyncReader; module.exports.testOriginalShared = OriginalSharedInfo;', sandbox, {filename: 'main.js'});
+  vm.runInNewContext(main + '\nmodule.exports.testZip = Zip; module.exports.testOriginalReader = OriginalSyncReader; module.exports.testOriginalShared = OriginalSharedInfo; module.exports.testOriginalEnvelope = OriginalEnvelope;', sandbox, {filename: 'main.js'});
   const Type = sandbox.module.exports;
   const Zip = Type.testZip;
   async function host(store = {value:null, saves:[]}, files = new Map()) {
@@ -114,15 +114,23 @@ async function verify(label, desktop) {
   await sender.plugin.exportArchive();
   const first = sender.files.get(TRANSFER).value.slice();
   const firstZip = await Zip.loadAsync(first);
-  assert.deepEqual(Object.keys(firstZip.files), [NOTE, SYNC]);
+  assert.deepEqual(Object.keys(firstZip.files), ['vaultrelay-package.json', 'content/' + NOTE, SYNC]);
+  const signedIdentity = sender.store.value.signedIdentityExperiment;
+  assert.match(signedIdentity.deviceId, /^vr-k[a-f0-9]{63}$/);
+  const signedBasic = {...BASIC, deviceId:signedIdentity.deviceId};
   const firstInventory = JSON.parse(await firstZip.file(SYNC).async('string'));
-  assert.deepEqual(firstInventory, {...originalInventory(NOTE, '第一版，由 A 创建\n'), sharedInfoExperiment:SHARED_FIXTURE, sharedBasic:SHARED_BASIC});
+  assert.deepEqual(firstInventory, {...originalInventory(NOTE, '第一版，由 A 创建\n', signedBasic),
+    deviceIdentity:{id:signedIdentity.publicId,name:'固定测试发送设备'},sharedBasic:{...SHARED_BASIC,deviceId:signedIdentity.deviceId}});
+  const signedSharedState = structuredClone(SHARED_STATE);
+  signedSharedState.vr713GroupOwner = signedIdentity.deviceId;
+  signedSharedState.v71Devices[JSON.stringify([BASIC.groupId,RECEIVER_ID])][0].id = signedIdentity.deviceId;
+  signedSharedState.v71Devices[JSON.stringify([BASIC.groupId,RECEIVER_ID])][0].publicId = signedIdentity.publicId;
   await sender.plugin.exportArchive();
   assert.deepEqual(sender.writes, [['createBinary', TRANSFER]], 'unchanged export must not rewrite');
   const picked = (bytes, name = 'download.zip') => ({name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)});
   await receiver.plugin.importArchive(picked(first));
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
-  assert.deepEqual(receiver.store.value, {lastImportedSync:{path:NOTE, sha256:digest('第一版，由 A 创建\n'), ...BASIC}, sharedInfoExperiment:SHARED_STATE});
+  assert.deepEqual(receiver.store.value, {lastImportedSync:{path:NOTE, sha256:digest('第一版，由 A 创建\n'), ...signedBasic}, sharedInfoExperiment:signedSharedState});
   sender.files.get(NOTE).value = '\uFEFF第二版，保留 BOM 与换行\r\n\r\n';
   await sender.plugin.exportArchive();
   const second = sender.files.get(TRANSFER).value.slice();
@@ -133,7 +141,7 @@ async function verify(label, desktop) {
   assert.deepEqual(sender.writes, [['createBinary', TRANSFER], ['modifyBinary', TRANSFER]]);
   assert.equal(receiver.store.saves.length, 3, 'shared experiment saves once, then unchanged records must skip saving');
   assert.equal(receiver.store.value.lastImportedSync.sha256, digest(sender.files.get(NOTE).value));
-  assert.equal(sender.store.saves.length, 0, 'export must not change local settings');
+  assert.equal(sender.store.saves.length, 1, 'export saves only its isolated signing identity once');
   const beforeSettings = JSON.stringify(receiver.store.value);
 
   async function make(entries, includeSync = true) {
@@ -403,6 +411,8 @@ async function verify(label, desktop) {
   assert.deepEqual(identityReloaded.writes, []);
   await require('./shared-info.cjs')({Type, host, make, picked, originalInventory, BASIC, ownSettings,
     SHARED_FIXTURE, SHARED_BASIC, SHARED_STATE, RECEIVER_ID});
+  await require('./signed-envelope.cjs')({Type, host, make, picked, NOTE, TRANSFER, SYNC, BASIC,
+    originalInventory, ownSettings, sender, first, signedIdentity});
   sender.files.get(NOTE).value = '';
   await sender.plugin.exportArchive();
   await receiver.plugin.importArchive(picked(sender.files.get(TRANSFER).value));
@@ -420,7 +430,7 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
   receiver.plugin.cleanup();
   assert(receiver.picker.removed);
-  console.log(`PASS ${label}: original public-info parsing/registration/updates and isolated persistence, original inventory reader and all previous ZIP/settings/path/picker checks`);
+  console.log(`PASS ${label}: original outer ZIP/envelope/inventory/signature verification, tamper rejection and identity persistence; original shared/inventory units and all earlier regressions`);
 }
 
 (async () => {

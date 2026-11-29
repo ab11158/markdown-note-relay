@@ -1,0 +1,13 @@
+# Markdown Note Relay 0.9.0
+
+This experiment adds the actual original outer ZIP/envelope and identity-signature verification units from Vault Relay Mix 8.7.5. The user reported that 0.8.0 passed formal review; 0.9.0 awaits its own formal scan.
+
+The installed main.js includes and invokes the unchanged original strict STORE ZIP codec/CRC checks, acceptedManifest, identity generation/public-key parsing, ECDSA envelope signing/verification and VR606.inspectInventory, alongside the previously tested original inventory and public-info units. ORIGINAL-SYNC-SOURCE.json records all 27 unchanged source excerpts and their digests.
+
+On first export, the original code creates an isolated signing identity, saved only under signedIdentityExperiment through Plugin.saveData. New ZIPs contain vaultrelay-package.json, content/Vault Relay MD 实验.md and sync-inventory.json. The public ID accompanies the inventory; private keys stay in plugin data. Imports check the original envelope, inventory and signature before writing notes or registering isolated shared data. The signed experiment requires a verified identity even though the original verifier has an unsigned legacy branch. Existing earlier experiment imports retain their tested behavior.
+
+Public-info registration now receives the verified sender identity but still writes only to sharedInfoExperiment. Actual local identity, group binding, trust, permissions and cloud settings are preserved. The existing picker, Markdown writer and current-vault configuration-directory protection are unchanged. Identical valid signed exports are reused; settings-save failures report partial results as before.
+
+Scope: direct Markdown content rather than the full production inner content ZIP. Package ID, sequence, group and date remain test fixtures. No real freshness/history protocol, group joining, trust, encrypted-note transfer, filesystem scanning or review UI is added. Signature verification proves consistency with the supplied public key, not that the sender is trusted. Vault Relay Mix is untouched.
+
+Validation: reproducible build, syntax checks, all 27 excerpts compared with the recorded original source, and built-bundle desktop/mobile simulations. Tests cover real signed export/import, public IDs, identity reload/concurrent initialization, unchanged-export reuse, private-key exclusion, altered body/inventory/manifest/signatures, missing identity, semantic inventory errors, CRC corruption, ambiguous/unsafe paths, unsupported compression, configured-directory rejection, key-save failure and all earlier regressions. Physical devices and the formal release scan remain to be confirmed.
