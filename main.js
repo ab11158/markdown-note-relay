@@ -25,6 +25,13 @@ const NOTE = 'Vault Relay MD 实验.md';
 const TRANSFER = 'Vault Relay MD 实验-传输.zip';
 const MAX_NOTE = 2 * 1024 * 1024;
 const MAX_ARCHIVE = 4 * 1024 * 1024;
+const SYNC = 'sync-inventory.json';
+const MAX_SYNC = 16 * 1024;
+
+async function sha256(bytes) {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+}
 
 function assertMarkdownDestination(path, vault) {
   if (typeof path !== 'string' || !/\.md$/i.test(path) ||
@@ -45,26 +52,16 @@ function assertMarkdownDestination(path, vault) {
   }
 }
 
-async function readNoteArchive(raw) {
-  if (!raw.byteLength || raw.byteLength > MAX_ARCHIVE) throw new Error('ZIP 文件过大或为空。');
-  const zip = await Zip.loadAsync(raw, { createFolders: false });
-  const entries = Object.values(zip.files);
-  const entry = entries[0];
-  if (entries.length !== 1 || !entry || entry.dir ||
-      entry.unsafeOriginalName && entry.unsafeOriginalName !== entry.name) {
-    throw new Error('ZIP 必须只包含一篇 Markdown 笔记。');
-  }
-  assertMarkdownDestination(entry.name, {});
-  // Bound actual output before decoding; the member name is checked again at write time.
-  const bytes = await new Promise((resolve, reject) => {
+async function readBounded(entry, limit, label) {
+  return new Promise((resolve, reject) => {
     const stream = entry.internalStream('uint8array');
     const chunks = [];
     let size = 0;
     stream.on('data', chunk => {
       size += chunk.byteLength;
-      if (size > MAX_NOTE) {
+      if (size > limit) {
         stream.pause();
-        reject(new Error('笔记正文超过 2 MiB。'));
+        reject(new Error(`${label}超过大小上限。`));
       } else chunks.push(chunk);
     });
     stream.on('error', reject);
@@ -76,7 +73,35 @@ async function readNoteArchive(raw) {
     });
     stream.resume();
   });
-  return {path: entry.name, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)};
+}
+
+async function readNoteArchive(raw) {
+  if (!raw.byteLength || raw.byteLength > MAX_ARCHIVE) throw new Error('ZIP 文件过大或为空。');
+  const zip = await Zip.loadAsync(raw, { createFolders: false });
+  const entries = Object.values(zip.files);
+  const sync = zip.file(SYNC);
+  const notes = entries.filter(entry => entry.name !== SYNC);
+  const entry = notes[0];
+  if (notes.length !== 1 || entries.length !== (sync ? 2 : 1) ||
+      entries.some(item => item.dir || item.unsafeOriginalName && item.unsafeOriginalName !== item.name)) {
+    throw new Error('ZIP 必须包含一篇 Markdown 笔记，可附带 sync-inventory.json。');
+  }
+  assertMarkdownDestination(entry.name, {});
+  let destination = entry.name;
+  let record;
+  if (sync) {
+    const inventory = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(await readBounded(sync, MAX_SYNC, '同步清单')));
+    record = inventory?.files?.[0];
+    if (inventory?.format !== 'markdown-note-relay-sync' || inventory.version !== 1 ||
+        !Array.isArray(inventory.files) || inventory.files.length !== 1 ||
+        record?.path !== entry.name || typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) {
+      throw new Error('同步清单格式或笔记路径不匹配。');
+    }
+    destination = record.path;
+  }
+  const bytes = await readBounded(entry, MAX_NOTE, '笔记正文');
+  if (record && await sha256(bytes) !== record.sha256) throw new Error('同步清单与笔记正文校验值不匹配。');
+  return {path: destination, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)};
 }
 
 module.exports = class MarkdownTransferExperiment extends Plugin {
@@ -134,6 +159,8 @@ module.exports = class MarkdownTransferExperiment extends Plugin {
     if (bytes.byteLength > MAX_NOTE) throw new Error('笔记正文超过 2 MiB。');
     const zip = new Zip();
     zip.file(NOTE, bytes, { date: new Date(1980, 0, 1), createFolders: false });
+    const inventory = {format: 'markdown-note-relay-sync', version: 1, files: [{path: NOTE, sha256: await sha256(bytes)}]};
+    zip.file(SYNC, JSON.stringify(inventory), { date: new Date(1980, 0, 1), createFolders: false });
     const raw = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 3 } });
     const existing = vault.getAbstractFileByPath(TRANSFER);
     if (existing && !(existing instanceof TFile)) throw new Error(`${TRANSFER} 已被文件夹占用。`);

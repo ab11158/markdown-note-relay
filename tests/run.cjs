@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
+const { createHash, webcrypto } = require('node:crypto');
 const root = path.resolve(__dirname, '..');
 const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
 execFileSync(process.execPath, ['scripts/build.cjs'], { cwd: root });
@@ -12,7 +13,9 @@ assert.equal(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), main, 'build m
 
 const NOTE = 'Vault Relay MD 实验.md';
 const TRANSFER = 'Vault Relay MD 实验-传输.zip';
+const SYNC = 'sync-inventory.json';
 const limit = 2 * 1024 * 1024;
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function verify(label, desktop) {
   const notices = [];
@@ -26,7 +29,7 @@ async function verify(label, desktop) {
     registerDomEvent(target, event, fn) { target[event] = fn; }
   }
   const sandbox = {
-    module: {exports: {}}, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer,
+    module: {exports: {}}, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, crypto: webcrypto,
     setTimeout, clearTimeout, console,
     require(id) { assert.equal(id, 'obsidian'); return {Plugin, TFile, Notice: class { constructor(t) { notices.push(t); } }}; },
     document: {
@@ -70,7 +73,10 @@ async function verify(label, desktop) {
   sender.files.set(NOTE, new TFile(NOTE, '第一版，由 A 创建\n'));
   await sender.plugin.exportArchive();
   const first = sender.files.get(TRANSFER).value.slice();
-  assert.deepEqual(Object.keys((await Zip.loadAsync(first)).files), [NOTE]);
+  const firstZip = await Zip.loadAsync(first);
+  assert.deepEqual(Object.keys(firstZip.files), [NOTE, SYNC]);
+  const firstInventory = JSON.parse(await firstZip.file(SYNC).async('string'));
+  assert.deepEqual(firstInventory, {format:'markdown-note-relay-sync', version:1, files:[{path:NOTE, sha256:digest('第一版，由 A 创建\n')}]});
   await sender.plugin.exportArchive();
   assert.deepEqual(sender.writes, [['createBinary', TRANSFER]], 'unchanged export must not rewrite');
   const picked = (bytes, name = 'download.zip') => ({name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)});
@@ -85,9 +91,14 @@ async function verify(label, desktop) {
   assert.deepEqual(receiver.writes, [['create', NOTE], ['modify', NOTE]], 'same content must skip, changed content must overwrite same note');
   assert.deepEqual(sender.writes, [['createBinary', TRANSFER], ['modifyBinary', TRANSFER]]);
 
-  async function make(entries) {
+  async function make(entries, includeSync = true) {
     const archive = new Zip();
     for (const [name, contents] of Object.entries(entries)) archive.file(name, contents, {createFolders: false});
+    const notes = Object.entries(entries).filter(([name]) => /\.md$/i.test(name));
+    if (includeSync && notes.length === 1 && !Object.hasOwn(entries, SYNC)) {
+      const [name, contents] = notes[0];
+      archive.file(SYNC, JSON.stringify({format:'markdown-note-relay-sync', version:1, files:[{path:name, sha256:digest(contents)}]}), {createFolders:false});
+    }
     return archive.generateAsync({type:'uint8array', compression:'DEFLATE'});
   }
   const before = receiver.files.get(NOTE).value;
@@ -117,6 +128,29 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, before, 'failed imports must preserve current note');
   assert.equal(receiver.writes.length, 2);
 
+  const validInventory = {format:'markdown-note-relay-sync', version:1, files:[{path:NOTE, sha256:digest('test')} ]};
+  const invalidInventories = [
+    '{broken JSON',
+    JSON.stringify(null),
+    JSON.stringify({...validInventory, format:'other'}),
+    JSON.stringify({...validInventory, version:2}),
+    JSON.stringify({...validInventory, files:[]}),
+    JSON.stringify({...validInventory, files:[...validInventory.files, ...validInventory.files]}),
+    JSON.stringify({...validInventory, files:[{path:'other.md', sha256:digest('test')}]}),
+    JSON.stringify({...validInventory, files:[{path:'.obsidian/plugins/x/note.md', sha256:digest('test')}]}),
+    JSON.stringify({...validInventory, files:[{path:NOTE, sha256:'not a hash'}]}),
+    JSON.stringify({...validInventory, files:[{path:NOTE, sha256:'0'.repeat(64)}]}),
+    new Uint8Array([0xff, 0xff]),
+    ' '.repeat(16 * 1024 + 1),
+  ];
+  for (const inventory of invalidInventories) {
+    await assert.rejects(receiver.plugin.importArchive(picked(await make({[NOTE]:'test', [SYNC]:inventory}))));
+    assert.equal(receiver.files.get(NOTE).value, before, 'invalid inventories must preserve existing text');
+    assert.equal(receiver.writes.length, 2, 'invalid inventories must not write notes or settings');
+  }
+  assert(!receiver.files.has(SYNC), 'received sync inventory must remain in memory');
+  await assert.rejects(receiver.plugin.importArchive(picked(await make({[SYNC]:JSON.stringify(validInventory)}))));
+
   // 0.3.0's only new behavior: the ZIP member path chooses the note destination.
   const dynamic = host();
   await dynamic.plugin.importArchive(picked(await make({'欢迎2.md': 'new path'})));
@@ -142,6 +176,10 @@ async function verify(label, desktop) {
   await assert.rejects(dynamic.plugin.writeMarkdown('欢迎2.md', 'must preserve'), /配置目录/);
   assert.equal(dynamic.files.get('欢迎2.md').value, 'updated path');
   assert.equal(dynamic.writes.length, writeCount, 'all rejected destinations must leave files unchanged');
+  const previousFormat = host();
+  await previousFormat.plugin.importArchive(picked(await make({'原有单笔记.md':'0.3.0 regression'}, false)));
+  assert.equal(previousFormat.files.get('原有单笔记.md').value, '0.3.0 regression');
+  assert.deepEqual(previousFormat.writes, [['create', '原有单笔记.md']]);
   sender.files.get(NOTE).value = '';
   await sender.plugin.exportArchive();
   await receiver.plugin.importArchive(picked(sender.files.get(TRANSFER).value));
@@ -159,7 +197,7 @@ async function verify(label, desktop) {
   assert.equal(receiver.files.get(NOTE).value, '第一版，由 A 创建\n');
   receiver.plugin.cleanup();
   assert(receiver.picker.removed);
-  console.log(`PASS ${label}: ZIP export/import, fixed-note regression, archive-selected root/nested paths, config protection, unsafe archives, size limits and picker`);
+  console.log(`PASS ${label}: sync inventory export/read/checksum, malformed inventory rejection, previous ZIP behavior, dynamic paths, config protection, size limits and picker`);
 }
 
 (async () => {

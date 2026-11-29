@@ -1,0 +1,9 @@
+# Markdown Note Relay 0.4.0
+
+This release adds one experimental dimension to 0.3.0: a minimal `sync-inventory.json` inside exported ZIPs. It contains the one note's relative path and SHA-256 digest. Import reads the inventory in memory, verifies its format, exact member path and content digest, and passes the verified path to the existing Markdown writer. The inventory itself is never written to the vault or plugin directory.
+
+The fixed source note, transfer ZIP name, commands, direct import, same-path updates and identical-text skipping remain unchanged. Already-supported single-note ZIPs remain accepted. Markdown destination validation, actual vault configuration-directory protection and the JSZip dependency are unchanged. The inventory is bounded to 16 KiB. Malformed, inconsistent or oversized inventories are rejected before writing. No device/group registration, plugin-setting persistence, filesystem API, scanning, review UI or extra payload types are added. This is a minimal experiment, not the full Vault Relay Mix sync schema.
+
+The user reported that formal Obsidian reviews of 0.1.0, 0.2.0 and 0.3.0 passed. The formal result for 0.4.0 is pending. Neither local tests nor branch previews establish formal approval or reveal the scanner's detection rule. A pass here would address this minimal inventory behavior only.
+
+Validation: reproducible main.js build, JavaScript syntax check and built-bundle tests in simulated desktop and mobile environments. Tests verify exported inventory values against an independent SHA-256 calculation, import creation/update/skip, earlier single-note ZIPs, root/nested destinations, configuration-directory protection, malformed/mismatched/oversized inventories leaving existing notes unchanged, archive limits, BOM/newlines, unchanged export skips and picker operation. Physical-device behavior and formal review remain to be confirmed.
